@@ -7,6 +7,9 @@ import { DocumentParserService } from '../parsers/document-parser.service';
 import { ChunkingService } from '../chunking/chunking.service';
 import { EmbeddingService } from '../embedding/embedding.service';
 import { ChunkEmbeddingRepository } from '../embedding/chunk-embedding.repository';
+import { ExtractionService } from '../../extraction/claims/extraction.service';
+import { ConceptResolutionService } from '../../extraction/concepts/concept-resolution.service';
+import { ContradictionService } from '../../extraction/contradictions/contradiction.service';
 import { PipelineTrackingService } from './pipeline-tracking.service';
 import { INGESTION_JOBS, INGESTION_QUEUE, IngestionJobData } from './ingestion-queue.constants';
 
@@ -22,6 +25,9 @@ export class IngestionProcessor extends WorkerHost {
     private readonly chunking: ChunkingService,
     private readonly embedding: EmbeddingService,
     private readonly chunkEmbeddingRepo: ChunkEmbeddingRepository,
+    private readonly extraction: ExtractionService,
+    private readonly conceptResolution: ConceptResolutionService,
+    private readonly contradiction: ContradictionService,
     private readonly tracking: PipelineTrackingService,
   ) {
     super();
@@ -35,6 +41,14 @@ export class IngestionProcessor extends WorkerHost {
         return this.handleChunk(job.data);
       case INGESTION_JOBS.EMBED_CHUNKS:
         return this.handleEmbed(job.data);
+      case INGESTION_JOBS.EXTRACT_CLAIMS:
+        return this.handleExtractClaims(job.data);
+      case INGESTION_JOBS.RESOLVE_CONCEPTS:
+        return this.handleResolveConcepts(job.data);
+      case INGESTION_JOBS.BUILD_RELATIONSHIPS:
+        return this.handleBuildRelationships(job.data);
+      case INGESTION_JOBS.DETECT_CONTRADICTIONS:
+        return this.handleDetectContradictions(job.data);
       default:
         throw new Error(`Unknown ingestion job: ${job.name}`);
     }
@@ -119,9 +133,90 @@ export class IngestionProcessor extends WorkerHost {
 
       await this.prisma.document.update({ where: { id: documentId }, data: { status: 'chunked' } });
       await this.tracking.completeToolCall(toolCall.id, { embeddedCount: chunks.length });
-      await this.tracking.completeExecution(executionId);
+      await this.queue.add(INGESTION_JOBS.EXTRACT_CLAIMS, data);
     } catch (err) {
       await this.handleStageFailure(documentId, executionId, toolCall.id, 'EmbedChunks', err);
+      throw err;
+    }
+  }
+
+  private async handleExtractClaims(data: IngestionJobData): Promise<void> {
+    const { documentId, executionId } = data;
+    const toolCall = await this.tracking.startToolCall(executionId, 'ExtractClaims', { documentId });
+    try {
+      await this.prisma.document.update({ where: { id: documentId }, data: { status: 'extracting_claims' } });
+
+      const chunks = await this.prisma.chunk.findMany({ where: { documentId }, orderBy: { order: 'asc' } });
+      let claimsExtracted = 0;
+      for (const chunk of chunks) {
+        claimsExtracted += await this.extraction.extractClaims(chunk.id);
+      }
+
+      await this.tracking.completeToolCall(toolCall.id, { chunksProcessed: chunks.length, claimsExtracted });
+      await this.queue.add(INGESTION_JOBS.RESOLVE_CONCEPTS, data);
+    } catch (err) {
+      await this.handleStageFailure(documentId, executionId, toolCall.id, 'ExtractClaims', err);
+      throw err;
+    }
+  }
+
+  private async handleResolveConcepts(data: IngestionJobData): Promise<void> {
+    const { documentId, executionId } = data;
+    const toolCall = await this.tracking.startToolCall(executionId, 'ResolveConcepts', { documentId });
+    try {
+      await this.prisma.document.update({ where: { id: documentId }, data: { status: 'resolving_concepts' } });
+
+      const result = await this.conceptResolution.resolveConceptsForDocument(documentId);
+
+      await this.tracking.completeToolCall(toolCall.id, result);
+      await this.queue.add(INGESTION_JOBS.BUILD_RELATIONSHIPS, data);
+    } catch (err) {
+      await this.handleStageFailure(documentId, executionId, toolCall.id, 'ResolveConcepts', err);
+      throw err;
+    }
+  }
+
+  private async handleBuildRelationships(data: IngestionJobData): Promise<void> {
+    const { documentId, executionId } = data;
+    const toolCall = await this.tracking.startToolCall(executionId, 'BuildRelationships', { documentId });
+    try {
+      await this.prisma.document.update({ where: { id: documentId }, data: { status: 'building_relationships' } });
+
+      const result = await this.conceptResolution.buildRelationshipsForDocument(documentId);
+
+      await this.prisma.document.update({ where: { id: documentId }, data: { status: 'understood' } });
+      await this.tracking.completeToolCall(toolCall.id, result);
+      await this.queue.add(INGESTION_JOBS.DETECT_CONTRADICTIONS, data);
+    } catch (err) {
+      await this.handleStageFailure(documentId, executionId, toolCall.id, 'BuildRelationships', err);
+      throw err;
+    }
+  }
+
+  private async handleDetectContradictions(data: IngestionJobData): Promise<void> {
+    const { documentId, executionId } = data;
+    const toolCall = await this.tracking.startToolCall(executionId, 'DetectContradictions', { documentId });
+    try {
+      await this.prisma.document.update({ where: { id: documentId }, data: { status: 'detecting_contradictions' } });
+
+      const claims = await this.prisma.claim.findMany({ where: { chunk: { documentId } }, select: { id: true } });
+      const claimIds = claims.map((c) => c.id);
+      const conceptLinks = await this.prisma.conceptClaim.findMany({
+        where: { claimId: { in: claimIds }, role: 'subject' },
+        select: { conceptId: true },
+        distinct: ['conceptId'],
+      });
+
+      let contradictionsFound = 0;
+      for (const link of conceptLinks) {
+        contradictionsFound += await this.contradiction.detectForConcept(link.conceptId);
+      }
+
+      await this.prisma.document.update({ where: { id: documentId }, data: { status: 'analyzed' } });
+      await this.tracking.completeToolCall(toolCall.id, { conceptsChecked: conceptLinks.length, contradictionsFound });
+      await this.tracking.completeExecution(executionId);
+    } catch (err) {
+      await this.handleStageFailure(documentId, executionId, toolCall.id, 'DetectContradictions', err);
       throw err;
     }
   }

@@ -6,6 +6,9 @@ import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
 import { HealthModule } from './health/health.module';
 import { IngestionModule } from './ingestion/ingestion.module';
+import { SynthesisModule } from './synthesis/synthesis.module';
+import { ConceptsModule } from './concepts/concepts.module';
+import { ContradictionsModule } from './contradictions/contradictions.module';
 
 @Module({
   imports: [
@@ -15,6 +18,9 @@ import { IngestionModule } from './ingestion/ingestion.module';
     AuthModule,
     HealthModule,
     IngestionModule,
+    SynthesisModule,
+    ConceptsModule,
+    ContradictionsModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

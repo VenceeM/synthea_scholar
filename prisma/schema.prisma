@@ -213,13 +213,14 @@ model Claim {
 }
 
 model Concept {
-  id            String         @id @default(cuid())
-  name          String         @unique
+  id            String                       @id @default(cuid())
+  name          String                       @unique
   aliases       String[]
   description   String?
+  embedding     Unsupported("vector(4096)")? // for embedding-similarity concept resolution
   claims        ConceptClaim[]
-  fromRelations Relationship[] @relation("FromConcept")
-  toRelations   Relationship[] @relation("ToConcept")
+  fromRelations Relationship[]               @relation("FromConcept")
+  toRelations   Relationship[]               @relation("ToConcept")
 }
 
 model ConceptClaim {
@@ -228,6 +229,9 @@ model ConceptClaim {
   concept   Concept @relation(fields: [conceptId], references: [id])
   claimId   String
   claim     Claim   @relation(fields: [claimId], references: [id])
+  role      String // "subject" | "object" -- which side of the claim this concept resolves
+
+  @@unique([claimId, role])
 }
 
 model Relationship {

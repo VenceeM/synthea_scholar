@@ -1,0 +1,198 @@
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { LlmService } from '../extraction/llm/llm.service';
+import { PromptService } from '../extraction/prompts/prompt.service';
+import { SYNTHESIZE_PROMPT_NAME, SYNTHESIZE_SYSTEM_PROMPT } from '../extraction/prompts/prompt-texts';
+import { stripCodeFences } from '../extraction/parsing.util';
+import { RetrievalService, RetrievalResult } from './retrieval.service';
+
+interface SynthesisLlmResponse {
+  answer: string;
+  agreement: string;
+  disagreement: string;
+  gaps: string;
+  citationIndices: number[];
+}
+
+interface GapsColumn {
+  agreement: string;
+  disagreement: string;
+  gaps: string;
+}
+
+export interface SynthesisResponse {
+  id: string;
+  question: string;
+  answer: string;
+  agreement: string;
+  disagreement: string;
+  gaps: string;
+  citations: { claimId: string; documentTitle: string }[];
+  createdAt: Date;
+}
+
+const NO_INFO_ANSWER =
+  'The ingested documents do not contain information relevant to this question. No claims were found to answer it.';
+const NO_INFO_GAPS_NOTE =
+  'No claims exist in the knowledge base connecting to this question -- no relevant documents have been ingested, or the topic is not covered.';
+
+@Injectable()
+export class SynthesisService {
+  private readonly logger = new Logger(SynthesisService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly retrieval: RetrievalService,
+    private readonly llm: LlmService,
+    private readonly prompts: PromptService,
+  ) {}
+
+  async answer(question: string): Promise<SynthesisResponse> {
+    const retrieval = await this.retrieval.retrieve(question);
+
+    // Lightweight gap heuristic: nothing retrieved at all -- don't let the model guess
+    // from general knowledge, per the project's hard rule. Skip the LLM call entirely.
+    if (retrieval.claims.length === 0) {
+      const synthesis = await this.prisma.synthesis.create({
+        data: {
+          question,
+          answer: NO_INFO_ANSWER,
+          gaps: {
+            agreement: '',
+            disagreement: '',
+            gaps: NO_INFO_GAPS_NOTE,
+          } satisfies GapsColumn as unknown as Prisma.InputJsonValue,
+          citedClaims: [],
+        },
+      });
+      return this.toResponse(
+        synthesis.id,
+        question,
+        NO_INFO_ANSWER,
+        { agreement: '', disagreement: '', gaps: NO_INFO_GAPS_NOTE },
+        [],
+        synthesis.createdAt,
+      );
+    }
+
+    const parsed = await this.runSynthesisLlm(question, retrieval);
+
+    // Never fabricate citations: only accept indices that map to claims we actually retrieved.
+    const citedClaims = parsed.citationIndices
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < retrieval.claims.length)
+      .map((i) => retrieval.claims[i]);
+
+    const gapsColumn: GapsColumn = { agreement: parsed.agreement, disagreement: parsed.disagreement, gaps: parsed.gaps };
+
+    const synthesis = await this.prisma.synthesis.create({
+      data: {
+        question,
+        answer: parsed.answer,
+        gaps: gapsColumn satisfies GapsColumn as unknown as Prisma.InputJsonValue,
+        citedClaims: citedClaims.map((c) => c.id),
+      },
+    });
+
+    return this.toResponse(
+      synthesis.id,
+      question,
+      parsed.answer,
+      gapsColumn,
+      citedClaims.map((c) => ({ claimId: c.id, documentTitle: c.documentTitle })),
+      synthesis.createdAt,
+    );
+  }
+
+  async findById(id: string): Promise<SynthesisResponse> {
+    const synthesis = await this.prisma.synthesis.findUnique({ where: { id } });
+    if (!synthesis) throw new NotFoundException('Synthesis not found');
+
+    const claims =
+      synthesis.citedClaims.length > 0
+        ? await this.prisma.claim.findMany({
+            where: { id: { in: synthesis.citedClaims } },
+            include: { chunk: { include: { document: true } } },
+          })
+        : [];
+
+    const gapsColumn = (synthesis.gaps as Partial<GapsColumn> | null) ?? {};
+
+    return this.toResponse(
+      synthesis.id,
+      synthesis.question,
+      synthesis.answer,
+      { agreement: gapsColumn.agreement ?? '', disagreement: gapsColumn.disagreement ?? '', gaps: gapsColumn.gaps ?? '' },
+      claims.map((c) => ({ claimId: c.id, documentTitle: c.chunk.document.title })),
+      synthesis.createdAt,
+    );
+  }
+
+  private async runSynthesisLlm(question: string, retrieval: RetrievalResult): Promise<SynthesisLlmResponse> {
+    try {
+      const systemPrompt = await this.prompts.getOrCreate(SYNTHESIZE_PROMPT_NAME, SYNTHESIZE_SYSTEM_PROMPT);
+      const userMessage = this.buildUserMessage(question, retrieval);
+      const raw = await this.llm.complete(systemPrompt, userMessage);
+      return this.parseResponse(raw);
+    } catch (err) {
+      this.logger.warn(`Synthesis LLM call failed: ${(err as Error).message}`);
+      return {
+        answer: 'Unable to generate a synthesis at this time due to an internal error. Please try again.',
+        agreement: '',
+        disagreement: '',
+        gaps: 'Synthesis generation failed before an answer could be produced.',
+        citationIndices: [],
+      };
+    }
+  }
+
+  private buildUserMessage(question: string, retrieval: RetrievalResult): string {
+    const claimList = retrieval.claims
+      .map((c, i) => `${i}. [Document: "${c.documentTitle}"] ${c.subject} -- ${c.predicate} --> ${c.object} (source: "${c.text}")`)
+      .join('\n');
+    const relationshipList =
+      retrieval.relationships.length > 0
+        ? retrieval.relationships.map((r) => `- ${r.fromName} --${r.label}--> ${r.toName}`).join('\n')
+        : '(none)';
+    const contradictionList =
+      retrieval.contradictions.length > 0
+        ? retrieval.contradictions.map((c) => `- Concerning "${c.conceptName}": ${c.explanation}`).join('\n')
+        : '(none)';
+
+    return `Question: ${question}\n\nRetrieved claims:\n${claimList}\n\nRelated concept relationships:\n${relationshipList}\n\nKnown contradictions among retrieved concepts:\n${contradictionList}`;
+  }
+
+  // Defensive parsing, same conventions as the rest of the extraction pipeline.
+  private parseResponse(raw: string): SynthesisLlmResponse {
+    const parsed: unknown = JSON.parse(stripCodeFences(raw));
+    if (typeof parsed !== 'object' || parsed === null) throw new Error('Synthesis response was not a JSON object');
+    const obj = parsed as Record<string, unknown>;
+    return {
+      answer: typeof obj.answer === 'string' ? obj.answer : '',
+      agreement: typeof obj.agreement === 'string' ? obj.agreement : '',
+      disagreement: typeof obj.disagreement === 'string' ? obj.disagreement : '',
+      gaps: typeof obj.gaps === 'string' ? obj.gaps : '',
+      citationIndices: Array.isArray(obj.citationIndices) ? obj.citationIndices.filter((x): x is number => typeof x === 'number') : [],
+    };
+  }
+
+  private toResponse(
+    id: string,
+    question: string,
+    answer: string,
+    gapsColumn: GapsColumn,
+    citations: { claimId: string; documentTitle: string }[],
+    createdAt: Date,
+  ): SynthesisResponse {
+    return {
+      id,
+      question,
+      answer,
+      agreement: gapsColumn.agreement,
+      disagreement: gapsColumn.disagreement,
+      gaps: gapsColumn.gaps,
+      citations,
+      createdAt,
+    };
+  }
+}

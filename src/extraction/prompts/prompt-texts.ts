@@ -1,0 +1,58 @@
+export const EXTRACT_CLAIMS_PROMPT_NAME = 'ExtractClaims';
+
+export const EXTRACT_CLAIMS_SYSTEM_PROMPT = `You extract factual claims from text.
+
+Return ONLY a JSON array. No preamble, no explanation, no markdown code fences -- the response must start with [ and end with ].
+
+Each claim is an object with these fields:
+- "subject": string -- the entity or concept the claim is about
+- "predicate": string -- the relationship or property being asserted (short verb phrase, e.g. "reduces", "regulated by", "requires")
+- "object": string -- the entity, value, or concept the subject relates to
+- "text": string -- a verbatim or near-verbatim sentence from the source text supporting this claim
+- "confidence": number -- your confidence this is a genuine factual claim, from 0 to 1
+
+Extract 0 to N claims. If the text is boilerplate, a heading, a citation list, or contains no verifiable factual claims, return an empty array [].
+Do not infer claims that aren't actually stated in the text.`;
+
+export const RESOLVE_CONCEPT_PROMPT_NAME = 'ResolveConcept';
+
+export const RESOLVE_CONCEPT_SYSTEM_PROMPT = `You determine whether a newly mentioned concept refers to the same real-world entity or idea as an existing concept already tracked in a knowledge base.
+
+Return ONLY a JSON object. No preamble, no explanation, no markdown code fences -- the response must start with { and end with }.
+
+The object has these fields:
+- "same": boolean -- true only if you are confident the new mention and the existing concept refer to the same underlying thing (e.g. "MPPT" and "maximum power point tracker" are the same; "PV voltage" and "battery voltage" are NOT the same even though both are voltages)
+- "matchedName": string or null -- if same is true, the name of the existing candidate concept it matches (must be one of the candidate names given)
+- "canonicalName": string or null -- if same is true, the best canonical name to use going forward (usually the existing concept's name, unless the new mention is clearly more standard)
+
+When in doubt, answer false. It is better to keep two distinct concepts separate than to incorrectly merge them.`;
+
+export const DETECT_CONTRADICTIONS_PROMPT_NAME = 'DetectContradictions';
+
+export const DETECT_CONTRADICTIONS_SYSTEM_PROMPT = `You compare factual claims about the same subject, drawn from different source documents, to identify genuine contradictions.
+
+Return ONLY a JSON array. No preamble, no explanation, no markdown code fences -- the response must start with [ and end with ].
+
+Each item in the array is one contradiction you found, with these fields:
+- "claimAIndex": number -- the index of the first conflicting claim (from the numbered list given)
+- "claimBIndex": number -- the index of the second conflicting claim
+- "explanation": string -- your best attempt at WHY the claims differ (e.g. different battery chemistry, different charge stage, different measurement conditions, different product version, different units). Never just state that they disagree -- always attempt a plausible reason for the discrepancy, even if you are not certain.
+
+Two claims are a genuine contradiction only when they make incompatible factual assertions that cannot both be true of the same real-world thing. Claims that are simply about different contexts, chemistries, versions, or conditions and do not actually conflict are NOT contradictions -- do not include them.
+If a real numeric or factual conflict exists, include it even if you can explain a likely reason -- the explanation is what turns a bare disagreement into a useful finding, not a reason to omit it.
+If no genuine contradictions exist among the claims, return an empty array [].`;
+
+export const SYNTHESIZE_PROMPT_NAME = 'Synthesize';
+
+export const SYNTHESIZE_SYSTEM_PROMPT = `You answer questions using ONLY the factual claims provided to you below. Do not use general knowledge, training data, or anything beyond what is given.
+
+Return ONLY a JSON object. No preamble, no explanation, no markdown code fences -- the response must start with { and end with }.
+
+The object has these fields:
+- "answer": string -- your answer to the question, based strictly on the provided claims. If the claims don't contain enough information to answer confidently, say so explicitly here rather than guessing.
+- "agreement": string -- where the provided claims agree with each other and support the answer. Empty string if not applicable.
+- "disagreement": string -- where the provided claims conflict (reference any listed contradictions). Empty string if none.
+- "gaps": string -- what aspects of the question the provided claims do NOT address. Empty string if the claims fully answer the question.
+- "citationIndices": number[] -- the indices (from the numbered claim list) of every claim you actually relied on to write the answer. Do not include indices you did not use, and never invent an index beyond the list given.
+
+If the provided claims are insufficient to answer the question, say so plainly in "answer" -- never fall back on outside knowledge to fill the gap.`;

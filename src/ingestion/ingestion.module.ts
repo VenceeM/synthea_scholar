@@ -6,12 +6,11 @@ import { INGESTION_QUEUE } from './queue/ingestion-queue.constants';
 import { IngestionController } from './ingestion.controller';
 import { DocumentParserService } from './parsers/document-parser.service';
 import { ChunkingService } from './chunking/chunking.service';
-import { EmbeddingService } from './embedding/embedding.service';
-import { VoyageEmbeddingProvider } from './embedding/providers/voyage-embedding.provider';
-import { OllamaEmbeddingProvider } from './embedding/providers/ollama-embedding.provider';
+import { EmbeddingModule } from './embedding/embedding.module';
 import { ChunkEmbeddingRepository } from './embedding/chunk-embedding.repository';
 import { PipelineTrackingService } from './queue/pipeline-tracking.service';
 import { IngestionProcessor } from './queue/ingestion.processor';
+import { ExtractionModule } from '../extraction/extraction.module';
 
 @Module({
   imports: [
@@ -28,14 +27,13 @@ import { IngestionProcessor } from './queue/ingestion.processor';
       name: INGESTION_QUEUE,
       defaultJobOptions: { attempts: 1, removeOnComplete: 100, removeOnFail: 500 },
     }),
+    EmbeddingModule,
+    ExtractionModule,
   ],
   controllers: [IngestionController],
   providers: [
     DocumentParserService,
     ChunkingService,
-    EmbeddingService,
-    VoyageEmbeddingProvider,
-    OllamaEmbeddingProvider,
     ChunkEmbeddingRepository,
     PipelineTrackingService,
     IngestionProcessor,
