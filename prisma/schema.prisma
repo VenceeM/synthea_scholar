@@ -146,12 +146,13 @@ model Log {
 // ---------------------------------------------------------------------------
 
 model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  passwordHash String
-  role         String   @default("owner") // single-tenant: owner/admin only for now
-  apiKeys      ApiKey[]
-  createdAt    DateTime @default(now())
+  id            String         @id @default(cuid())
+  email         String         @unique
+  passwordHash  String
+  role          String         @default("owner") // single-tenant: owner/admin only for now
+  apiKeys       ApiKey[]
+  refreshTokens RefreshToken[]
+  createdAt     DateTime       @default(now())
 }
 
 model ApiKey {
@@ -163,6 +164,16 @@ model ApiKey {
   lastUsedAt DateTime?
   revokedAt  DateTime?
   createdAt  DateTime  @default(now())
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id])
+  tokenHash String    @unique // store only a hash, never the raw refresh token
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
 }
 
 model Document {
