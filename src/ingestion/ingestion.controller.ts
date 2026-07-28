@@ -95,6 +95,14 @@ export class IngestionController {
     return { id: document.id, title: document.title, status: document.status, taskId: task.id };
   }
 
+  @Get()
+  async findAll() {
+    return this.prisma.document.findMany({
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, title: true, sourceType: true, status: true, createdAt: true },
+    });
+  }
+
   @Get(':id')
   async findOne(@Param('id') id: string) {
     const document = await this.prisma.document.findUnique({ where: { id } });
