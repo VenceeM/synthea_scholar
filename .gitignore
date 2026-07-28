@@ -1,0 +1,14 @@
+node_modules
+# Keep environment variables out of version control
+.env
+
+dist
+
+# Uploaded documents (Phase 3 ingestion) -- local dev storage only
+uploads
+
+# Prisma CLI's auto-installed AI-assistant skill docs and local settings -- tooling, not app code
+.claude
+.agents
+.windsurf
+skills-lock.json
