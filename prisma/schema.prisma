@@ -1,0 +1,249 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  extensions = [vector]
+}
+
+// ---------------------------------------------------------------------------
+// AI Automation Framework — base models
+// Every pipeline stage runs as a Tool invoked by a Task/Execution, logged via Log.
+// ---------------------------------------------------------------------------
+
+model Worker {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  status      String   @default("idle") // idle, busy, offline
+  tasks       Task[]
+  createdAt   DateTime @default(now())
+}
+
+model AiProviderKey {
+  id           String   @id @default(cuid())
+  provider     String // anthropic, voyage, openai, ...
+  label        String
+  encryptedKey String // encrypted at rest; raw value never logged
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+}
+
+model Integration {
+  id        String   @id @default(cuid())
+  type      String // e.g. "embedding-provider", "storage"
+  name      String
+  config    Json?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
+
+model Tool {
+  id          String     @id @default(cuid())
+  name        String     @unique // e.g. "ParseDocument", "ExtractClaims"
+  description String?
+  inputSchema Json?
+  toolCalls   ToolCall[]
+  createdAt   DateTime   @default(now())
+}
+
+model Prompt {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  version      Int      @default(1)
+  systemPrompt String
+  template     String?
+  createdAt    DateTime @default(now())
+}
+
+model Task {
+  id         String      @id @default(cuid())
+  type       String // pipeline stage name, e.g. "ParseDocument"
+  status     String      @default("pending") // pending, running, completed, failed
+  input      Json?
+  output     Json?
+  workerId   String?
+  worker     Worker?     @relation(fields: [workerId], references: [id])
+  scheduleId String?
+  schedule   Schedule?   @relation(fields: [scheduleId], references: [id])
+  executions Execution[]
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+}
+
+model Execution {
+  id         String     @id @default(cuid())
+  taskId     String
+  task       Task       @relation(fields: [taskId], references: [id])
+  status     String     @default("running") // running, succeeded, failed
+  error      String?
+  startedAt  DateTime   @default(now())
+  finishedAt DateTime?
+  toolCalls  ToolCall[]
+  logs       Log[]
+}
+
+model ToolCall {
+  id          String    @id @default(cuid())
+  executionId String
+  execution   Execution @relation(fields: [executionId], references: [id])
+  toolId      String
+  tool        Tool      @relation(fields: [toolId], references: [id])
+  input       Json?
+  output      Json?
+  status      String    @default("pending") // pending, succeeded, failed
+  error       String?
+  startedAt   DateTime  @default(now())
+  finishedAt  DateTime?
+}
+
+model Schedule {
+  id        String   @id @default(cuid())
+  name      String
+  cron      String
+  taskType  String // Task.type to spawn on trigger
+  isActive  Boolean  @default(true)
+  tasks     Task[]
+  createdAt DateTime @default(now())
+}
+
+model Conversation {
+  id        String    @id @default(cuid())
+  title     String?
+  messages  Message[]
+  createdAt DateTime  @default(now())
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  role           String // user, assistant, system, tool
+  content        String
+  createdAt      DateTime     @default(now())
+}
+
+model Log {
+  id          String     @id @default(cuid())
+  level       String // info, warn, error
+  message     String
+  metadata    Json?
+  executionId String?
+  execution   Execution? @relation(fields: [executionId], references: [id])
+  createdAt   DateTime   @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Synthea Scholar — domain models (Phase 1)
+// Documents → Chunks (+embeddings) → Claims → Concepts → Relationships → Contradictions → Synthesis
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  role         String   @default("owner") // single-tenant: owner/admin only for now
+  apiKeys      ApiKey[]
+  createdAt    DateTime @default(now())
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id])
+  name       String
+  keyHash    String    @unique // store only a hash, never the raw key
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+}
+
+model Document {
+  id         String   @id @default(cuid())
+  title      String
+  sourceType String // pdf, docx, web, text
+  sourceUrl  String?
+  filePath   String?
+  status     String // pending, parsing, chunked, failed
+  metadata   Json?
+  chunks     Chunk[]
+  createdAt  DateTime @default(now())
+}
+
+model Chunk {
+  id         String                       @id @default(cuid())
+  documentId String
+  document   Document                     @relation(fields: [documentId], references: [id])
+  content    String
+  order      Int
+  embedding  Unsupported("vector(1024)")? // match embedding model dims
+  claims     Claim[]
+  createdAt  DateTime                     @default(now())
+}
+
+model Claim {
+  id         String         @id @default(cuid())
+  chunkId    String
+  chunk      Chunk          @relation(fields: [chunkId], references: [id])
+  text       String
+  subject    String
+  predicate  String
+  object     String
+  confidence Float?
+  concepts   ConceptClaim[]
+  createdAt  DateTime       @default(now())
+}
+
+model Concept {
+  id            String         @id @default(cuid())
+  name          String         @unique
+  aliases       String[]
+  description   String?
+  claims        ConceptClaim[]
+  fromRelations Relationship[] @relation("FromConcept")
+  toRelations   Relationship[] @relation("ToConcept")
+}
+
+model ConceptClaim {
+  id        String  @id @default(cuid())
+  conceptId String
+  concept   Concept @relation(fields: [conceptId], references: [id])
+  claimId   String
+  claim     Claim   @relation(fields: [claimId], references: [id])
+}
+
+model Relationship {
+  id           String   @id @default(cuid())
+  fromId       String
+  from         Concept  @relation("FromConcept", fields: [fromId], references: [id])
+  toId         String
+  to           Concept  @relation("ToConcept", fields: [toId], references: [id])
+  label        String // e.g. "reduces", "charges", "regulated by"
+  sourceClaims String[] // claim ids supporting this edge
+}
+
+model Contradiction {
+  id          String   @id @default(cuid())
+  conceptId   String
+  claimAId    String
+  claimBId    String
+  explanation String?
+  status      String // open, resolved, explained
+  createdAt   DateTime @default(now())
+}
+
+model Synthesis {
+  id          String   @id @default(cuid())
+  question    String
+  answer      String
+  gaps        Json?
+  citedClaims String[]
+  createdAt   DateTime @default(now())
+}
