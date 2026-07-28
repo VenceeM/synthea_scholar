@@ -194,7 +194,7 @@ model Chunk {
   document   Document                     @relation(fields: [documentId], references: [id])
   content    String
   order      Int
-  embedding  Unsupported("vector(1024)")? // match embedding model dims
+  embedding  Unsupported("vector(4096)")? // match embedding model dims -- currently qwen3-embedding:8b (local dev)
   claims     Claim[]
   createdAt  DateTime                     @default(now())
 }
