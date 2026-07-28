@@ -1,7 +1,8 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
-import type { SanitizedUser } from './auth.service';
+import type { SanitizedUser, TokenPair } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { LogoutDto } from './dto/logout.dto';
@@ -9,6 +10,10 @@ import { LocalAuthGuard } from './guards/local-auth.guard';
 import { Public } from './decorators/public.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import type { AuthenticatedUser } from './decorators/current-user.decorator';
+
+const REFRESH_TOKEN_COOKIE = 'refreshToken';
+const REFRESH_TOKEN_COOKIE_PATH = '/auth';
+const REFRESH_TOKEN_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // must match AuthService's REFRESH_TOKEN_TTL_SECONDS
 
 @Controller('auth')
 export class AuthController {
@@ -19,22 +24,46 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @Post('login')
-  async login(@CurrentUser() user: SanitizedUser, @Body() _dto: LoginDto) {
-    return this.authService.login(user);
+  async login(
+    @CurrentUser() user: SanitizedUser,
+    @Body() _dto: LoginDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const tokens = await this.authService.login(user);
+    this.setRefreshCookie(res, tokens.refreshToken);
+    return tokens;
   }
 
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
-  async refresh(@Body() dto: RefreshDto) {
-    return this.authService.refresh(dto.refreshToken);
+  async refresh(
+    @Body() dto: RefreshDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const refreshToken = dto.refreshToken ?? this.readRefreshCookie(req);
+    if (!refreshToken) throw new UnauthorizedException('No refresh token provided');
+
+    const tokens = await this.authService.refresh(refreshToken);
+    this.setRefreshCookie(res, tokens.refreshToken);
+    return tokens;
   }
 
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
-  async logout(@CurrentUser() user: AuthenticatedUser, @Body() dto: LogoutDto) {
-    await this.authService.logout(user.userId, dto.refreshToken);
+  async logout(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: LogoutDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const refreshToken = dto.refreshToken ?? this.readRefreshCookie(req);
+    if (refreshToken) {
+      await this.authService.logout(user.userId, refreshToken);
+    }
+    res.clearCookie(REFRESH_TOKEN_COOKIE, { path: REFRESH_TOKEN_COOKIE_PATH });
   }
 
   @Get('me')
@@ -42,5 +71,20 @@ export class AuthController {
     const profile = await this.authService.getProfile(user.userId);
     if (!profile) throw new UnauthorizedException();
     return profile;
+  }
+
+  private setRefreshCookie(res: Response, refreshToken: TokenPair['refreshToken']): void {
+    res.cookie(REFRESH_TOKEN_COOKIE, refreshToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      path: REFRESH_TOKEN_COOKIE_PATH,
+      maxAge: REFRESH_TOKEN_COOKIE_MAX_AGE_MS,
+    });
+  }
+
+  private readRefreshCookie(req: Request): string | undefined {
+    const cookies = req.cookies as Record<string, string> | undefined;
+    return cookies?.[REFRESH_TOKEN_COOKIE];
   }
 }
