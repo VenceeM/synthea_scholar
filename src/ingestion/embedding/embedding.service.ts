@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { VoyageEmbeddingProvider } from './providers/voyage-embedding.provider';
 import { OllamaEmbeddingProvider } from './providers/ollama-embedding.provider';
+import { GeminiEmbeddingProvider } from './providers/gemini-embedding.provider';
 import type { EmbeddingProvider } from './providers/embedding-provider.interface';
 
 const MAX_RETRIES = 3;
@@ -20,9 +21,10 @@ export class EmbeddingService {
     config: ConfigService,
     voyageProvider: VoyageEmbeddingProvider,
     ollamaProvider: OllamaEmbeddingProvider,
+    geminiProvider: GeminiEmbeddingProvider,
   ) {
     const providerName = config.get<string>('EMBEDDING_PROVIDER') ?? 'voyage';
-    this.provider = providerName === 'ollama' ? ollamaProvider : voyageProvider;
+    this.provider = providerName === 'ollama' ? ollamaProvider : providerName === 'gemini' ? geminiProvider : voyageProvider;
   }
 
   /** Embeds texts in batches (sized per-provider), preserving input order in the returned array. */

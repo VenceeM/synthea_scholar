@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmbeddingService } from '../../ingestion/embedding/embedding.service';
 import { LlmService } from '../llm/llm.service';
@@ -7,7 +8,9 @@ import { RESOLVE_CONCEPT_PROMPT_NAME, RESOLVE_CONCEPT_SYSTEM_PROMPT } from '../p
 import { stripCodeFences } from '../parsing.util';
 import { ConceptEmbeddingRepository } from './concept-embedding.repository';
 
-// Cosine-distance thresholds against qwen3-embedding:8b (empirically unvalidated -- tune with real data).
+// Cosine-distance thresholds, empirically unvalidated -- tune with real data. Note these were
+// picked against qwen3-embedding:8b's embedding space; switching EMBEDDING_PROVIDER changes the
+// space entirely, so re-check these if merge quality looks off after a provider change.
 const EXACT_MATCH_DISTANCE = 0.05; // near-identical embedding: reuse without an LLM call
 const CANDIDATE_DISTANCE = 0.35; // worth asking the LLM to confirm a merge
 
@@ -97,9 +100,26 @@ export class ConceptResolutionService {
       }
     }
 
-    const concept = await this.prisma.concept.create({ data: { name: text, aliases: [] } });
-    await this.conceptEmbeddingRepo.writeEmbedding(concept.id, embedding);
-    return concept.id;
+    return this.createOrReuseConcept(text, embedding);
+  }
+
+  // A concept with this exact name can already exist but be unreachable via findCandidates --
+  // e.g. its embedding column was nulled out by an embedding-dimension migration. Rather than
+  // crash on the name's unique constraint, adopt the existing row and refresh its embedding,
+  // which also "heals" it back into similarity search for future resolutions.
+  private async createOrReuseConcept(text: string, embedding: number[]): Promise<string> {
+    try {
+      const concept = await this.prisma.concept.create({ data: { name: text, aliases: [] } });
+      await this.conceptEmbeddingRepo.writeEmbedding(concept.id, embedding);
+      return concept.id;
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const existing = await this.prisma.concept.findUniqueOrThrow({ where: { name: text } });
+        await this.conceptEmbeddingRepo.writeEmbedding(existing.id, embedding);
+        return existing.id;
+      }
+      throw err;
+    }
   }
 
   private async addAliasIfMissing(conceptId: string, alias: string, existingAliases: string[]): Promise<void> {

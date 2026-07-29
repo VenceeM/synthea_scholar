@@ -6,7 +6,7 @@ Full phase-by-phase build plan: `docs/synthea-scholar-project-plan.md`. Read it 
 
 ## Stack
 - API: NestJS (existing app, extend it — don't scaffold a new one)
-- DB: PostgreSQL + Prisma + `pgvector` extension (single-tenant, no multi-tenancy work)
+- DB: PostgreSQL + Prisma + `pgvector` extension (single-tenant through Phase 8; Phase 9 adds `Organization`-based multi-tenancy — see plan doc, don't start early)
 - Queue: Redis + BullMQ, chained jobs per pipeline stage
 - LLM: Claude API via existing `AiProviderKey` model
 - Embeddings: Voyage AI (check `Integration` model for configured provider before assuming)
@@ -37,7 +37,7 @@ Schema for all of these lives in `prisma/schema.prisma`, appended to the existin
 ## Authentication & security (Phase 2 — build before anything is network-reachable)
 - **Secure by default, opt out explicitly.** A global `JwtAuthGuard` (via `APP_GUARD`) protects every route. Only `@Public()`-decorated routes (e.g. `/health`) skip it. Never add a new controller/route without confirming it's covered by the global guard or intentionally marked public.
 - **Two auth paths:** JWT (access + refresh) via Passport for interactive/user auth; hashed API keys (`ApiKeyGuard`) for programmatic/automation callers. Store only key hashes, never raw keys, after showing the raw value once at creation.
-- **Single-tenant:** one seeded owner `User` — no public `/auth/register` endpoint. Don't build multi-user roles or org scoping.
+- **Single-tenant (through Phase 8):** one seeded owner `User`, plus owner-provisioned `member` accounts (read/query access only) — no public `/auth/register` endpoint. Org scoping is deliberately out until Phase 9; don't add it early.
 - Passwords: `bcrypt` hashed, never logged, never returned in any response.
 - Every endpoint: `class-validator` DTOs + global `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })`.
 - File uploads (ingestion endpoint): enforce max size, allow-list MIME types (pdf/docx/txt), sanitize filenames — don't trust client-supplied extensions.
@@ -54,7 +54,7 @@ Schema for all of these lives in `prisma/schema.prisma`, appended to the existin
 - Don't over-merge concepts — when in doubt during concept resolution, keep concepts separate rather than collapsing distinct ideas into one.
 - Never commit `.env`, API keys, or credentials.
 - Every new route must be covered by the global auth guard or explicitly marked `@Public()` — no exceptions, no "I'll add auth later."
-- Stay single-tenant. Don't add tenant/org scoping to new models — follow the pattern already established in the framework's schema.
+- Stay single-tenant through Phase 8 — the owner/member role split is roles *within one account*, not org scoping. Don't add `organizationId`/tenant scoping to any model until Phase 9, and when you do, follow that phase's plan doc section exactly (row-level tenancy + enforced auto-scoping middleware, not just an FK).
 - Don't build the Neo4j graph DB or full gap-detection reasoner unless the plan doc's Phase 5/6 notes say otherwise — these are explicit stretch goals, not MVP scope.
 
 ## Testing checkpoints

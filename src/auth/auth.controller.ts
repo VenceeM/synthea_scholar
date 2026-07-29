@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -6,8 +6,12 @@ import type { SanitizedUser, TokenPair } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { LogoutDto } from './dto/logout.dto';
+import { CreateMemberDto } from './dto/create-member.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
+import { RolesGuard } from './guards/roles.guard';
 import { Public } from './decorators/public.decorator';
+import { Roles } from './decorators/roles.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import type { AuthenticatedUser } from './decorators/current-user.decorator';
 
@@ -71,6 +75,36 @@ export class AuthController {
     const profile = await this.authService.getProfile(user.userId);
     if (!profile) throw new UnauthorizedException();
     return profile;
+  }
+
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Post('change-password')
+  async changePassword(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto) {
+    await this.authService.changePassword(user.userId, dto.currentPassword, dto.newPassword);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('members')
+  async createMember(@Body() dto: CreateMemberDto) {
+    return this.authService.createMember(dto.email);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Get('members')
+  async listMembers() {
+    return this.authService.listMembers();
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Delete('members/:id')
+  async deleteMember(@Param('id') id: string) {
+    await this.authService.deleteMember(id);
   }
 
   private setRefreshCookie(res: Response, refreshToken: TokenPair['refreshToken']): void {

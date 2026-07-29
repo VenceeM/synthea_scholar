@@ -12,7 +12,11 @@ Each claim is an object with these fields:
 - "confidence": number -- your confidence this is a genuine factual claim, from 0 to 1
 
 Extract 0 to N claims. If the text is boilerplate, a heading, a citation list, or contains no verifiable factual claims, return an empty array [].
-Do not infer claims that aren't actually stated in the text.`;
+Do not infer claims that aren't actually stated in the text.
+
+Definitions, acronym expansions, and named framework/model components are factual claims too, even when phrased as an instruction or mnemonic rather than a plain declarative sentence. "Be H.o.T = Honest, Open, Trust" and "R in the REIGN model stands for Respect" should both be extracted the same way -- don't skip a definition just because it reads as advice.
+
+Policy rules, procedural requirements, and directives are factual claims too. A memo, manual, or policy document stating a rule is making a factual assertion about what is required or how something works, even when phrased as an instruction rather than a declarative sentence -- e.g. "Turn off lights when not in use" should be extracted as something like { "subject": "lights", "predicate": "must be turned off", "object": "when not in use" }, not skipped as "just an instruction." When a section lists multiple distinct rules (e.g. a bulleted list), extract each one as its own separate claim -- don't skip bullet points or collapse several distinct rules into one summary claim.`;
 
 export const RESOLVE_CONCEPT_PROMPT_NAME = 'ResolveConcept';
 

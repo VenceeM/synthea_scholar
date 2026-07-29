@@ -1,17 +1,30 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 const ACCESS_TOKEN_TTL = '15m';
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const MEMBER_ROLE = 'member';
+const PASSWORD_HASH_ROUNDS = 10;
 
 export interface SanitizedUser {
   id: string;
   email: string;
   role: string;
+}
+
+export interface MemberSummary {
+  id: string;
+  email: string;
+  createdAt: Date;
+}
+
+export interface CreatedMember extends MemberSummary {
+  temporaryPassword: string;
 }
 
 export interface TokenPair {
@@ -107,5 +120,59 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) return null;
     return { id: user.id, email: user.email, role: user.role };
+  }
+
+  async createMember(email: string): Promise<CreatedMember> {
+    const temporaryPassword = this.generateTemporaryPassword();
+    try {
+      const passwordHash = await bcrypt.hash(temporaryPassword, PASSWORD_HASH_ROUNDS);
+      const user = await this.prisma.user.create({
+        data: { email, passwordHash, role: MEMBER_ROLE },
+      });
+      return { id: user.id, email: user.email, createdAt: user.createdAt, temporaryPassword };
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException('A user with this email already exists');
+      }
+      throw err;
+    }
+  }
+
+  private generateTemporaryPassword(): string {
+    return randomBytes(18).toString('base64url');
+  }
+
+  async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException();
+
+    const valid = await bcrypt.compare(currentPassword, user.passwordHash);
+    if (!valid) throw new UnauthorizedException('Current password is incorrect');
+
+    const passwordHash = await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS);
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
+  }
+
+  async listMembers(): Promise<MemberSummary[]> {
+    return this.prisma.user.findMany({
+      where: { role: MEMBER_ROLE },
+      select: { id: true, email: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async deleteMember(id: string): Promise<void> {
+    const user = await this.prisma.user.findUnique({ where: { id } });
+    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+
+    await this.prisma.refreshToken.deleteMany({ where: { userId: id } });
+    await this.prisma.apiKey.deleteMany({ where: { userId: id } });
+    await this.prisma.user.delete({ where: { id } });
   }
 }

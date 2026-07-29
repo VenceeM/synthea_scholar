@@ -27,11 +27,11 @@ export class ApiKeyStrategy extends PassportStrategy(Strategy, 'api-key') {
     if (!key) throw new UnauthorizedException();
 
     const keyHash = createHash('sha256').update(key).digest('hex');
-    const apiKey = await this.prisma.apiKey.findUnique({ where: { keyHash } });
+    const apiKey = await this.prisma.apiKey.findUnique({ where: { keyHash }, include: { user: true } });
     if (!apiKey || apiKey.revokedAt) throw new UnauthorizedException();
 
     await this.prisma.apiKey.update({ where: { id: apiKey.id }, data: { lastUsedAt: new Date() } });
 
-    return { userId: apiKey.userId, apiKeyId: apiKey.id };
+    return { userId: apiKey.userId, apiKeyId: apiKey.id, role: apiKey.user.role };
   }
 }

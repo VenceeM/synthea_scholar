@@ -16,6 +16,21 @@ export interface ParsedDocument {
   metadata?: Record<string, unknown>;
 }
 
+const GOOGLE_DOCS_URL_PATTERN = /^https:\/\/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/;
+
+// A plain fetch() never executes JS, so JS-rendered pages (Google Docs, SPAs, etc.) come
+// back as their static fallback shell instead of real content -- catch that before it
+// silently becomes the document's "text" rather than failing loudly.
+const MIN_WEB_CONTENT_LENGTH = 100;
+const INTERSTITIAL_CONTENT_PATTERNS = [
+  /browser (is |version )?(is )?no longer supported/i,
+  /update your browser/i,
+  /upgrade (your|to a) (supported )?browser/i,
+  /enable javascript/i,
+  /sign in to continue/i,
+  /you need (access|permission) to (view|open) this/i,
+];
+
 @Injectable()
 export class DocumentParserService {
   async parse(document: ParsedDocumentInput): Promise<ParsedDocument> {
@@ -64,6 +79,9 @@ export class DocumentParserService {
   }
 
   private async parseWeb(url: string): Promise<ParsedDocument> {
+    const googleDocsId = GOOGLE_DOCS_URL_PATTERN.exec(url)?.[1];
+    if (googleDocsId) return this.parseGoogleDoc(googleDocsId, url);
+
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Failed to fetch URL (HTTP ${response.status}): ${url}`);
 
@@ -75,6 +93,59 @@ export class DocumentParserService {
       throw new Error(`Could not extract readable content from URL: ${url}`);
     }
 
+    this.assertLooksLikeRealContent(article.textContent, url);
     return { text: article.textContent, metadata: { title: article.title } };
+  }
+
+  // Google Docs "edit"/"view" links require JS to render and return a static
+  // "unsupported browser" shell to a plain fetch. The export endpoint returns the
+  // actual document as plain text for anyone the doc is shared/viewable to.
+  private async parseGoogleDoc(docId: string, originalUrl: string): Promise<ParsedDocument> {
+    const title = await this.fetchGoogleDocTitle(originalUrl);
+
+    const exportUrl = `https://docs.google.com/document/d/${docId}/export?format=txt`;
+    const response = await fetch(exportUrl);
+    if (!response.ok) {
+      throw new Error(
+        `Failed to fetch Google Doc export (HTTP ${response.status}) -- ensure link sharing is set to "Anyone with the link can view": ${originalUrl}`,
+      );
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/plain')) {
+      throw new Error(
+        `Google Doc export did not return plain text (got "${contentType || 'unknown'}") -- the document may require sign-in: ${originalUrl}`,
+      );
+    }
+
+    const text = await response.text();
+    this.assertLooksLikeRealContent(text, originalUrl);
+
+    return { text, metadata: title ? { title } : {} };
+  }
+
+  private async fetchGoogleDocTitle(url: string): Promise<string | undefined> {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return undefined;
+      const dom = new JSDOM(await response.text());
+      const rawTitle = dom.window.document.title;
+      const title = rawTitle.replace(/\s*-\s*Google Docs\s*$/i, '').trim();
+      return title || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private assertLooksLikeRealContent(text: string, url: string): void {
+    const trimmed = text.trim();
+    if (trimmed.length < MIN_WEB_CONTENT_LENGTH) {
+      throw new Error(
+        `Extracted content from URL is too short to be reliable (${trimmed.length} chars) -- the page may require JavaScript or sign-in: ${url}`,
+      );
+    }
+    if (INTERSTITIAL_CONTENT_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+      throw new Error(`Extracted content from URL looks like a browser/sign-in interstitial rather than real page content: ${url}`);
+    }
   }
 }

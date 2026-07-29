@@ -152,6 +152,7 @@ model User {
   role          String         @default("owner") // single-tenant: owner/admin only for now
   apiKeys       ApiKey[]
   refreshTokens RefreshToken[]
+  syntheses     Synthesis[]
   createdAt     DateTime       @default(now())
 }
 
@@ -194,7 +195,7 @@ model Chunk {
   document   Document                     @relation(fields: [documentId], references: [id])
   content    String
   order      Int
-  embedding  Unsupported("vector(4096)")? // match embedding model dims -- currently qwen3-embedding:8b (local dev)
+  embedding  Unsupported("vector(3072)")? // match embedding model dims -- currently gemini-embedding-2
   claims     Claim[]
   createdAt  DateTime                     @default(now())
 }
@@ -217,7 +218,7 @@ model Concept {
   name          String                       @unique
   aliases       String[]
   description   String?
-  embedding     Unsupported("vector(4096)")? // for embedding-similarity concept resolution
+  embedding     Unsupported("vector(3072)")? // for embedding-similarity concept resolution -- gemini-embedding-2 dims
   claims        ConceptClaim[]
   fromRelations Relationship[]               @relation("FromConcept")
   toRelations   Relationship[]               @relation("ToConcept")
@@ -256,6 +257,8 @@ model Contradiction {
 
 model Synthesis {
   id          String   @id @default(cuid())
+  userId      String? // nullable: rows predating this column, or a since-deleted member (see AuthService.deleteMember)
+  user        User?    @relation(fields: [userId], references: [id])
   question    String
   answer      String
   gaps        Json?

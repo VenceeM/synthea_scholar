@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
+import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job, Queue } from 'bullmq';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -237,5 +237,36 @@ export class IngestionProcessor extends WorkerHost {
       .update({ where: { id: documentId }, data: { status: 'failed' } })
       .catch(() => undefined);
     await this.tracking.log('error', `Ingestion stage failed: ${stage}`, { documentId, stage, error: message }, executionId);
+  }
+
+  // Catches failures BullMQ declares itself outside the per-stage try/catch above --
+  // most notably a stalled job (e.g. the process died mid-stage and got restarted, per
+  // defaultJobOptions' `attempts: 1` there's no automatic retry). Without this, the
+  // Document/Execution/ToolCall rows stay stuck at their last "running" status forever,
+  // even though the queue has already given up on the job. Idempotent: on the normal
+  // failure path handleStageFailure already marked the document failed, so this no-ops.
+  @OnWorkerEvent('failed')
+  async onJobFailed(job: Job<IngestionJobData> | undefined, error: Error): Promise<void> {
+    if (!job) return;
+    const { documentId, executionId, taskId } = job.data;
+
+    const document = await this.prisma.document.findUnique({ where: { id: documentId } });
+    if (!document || document.status === 'failed') return;
+
+    const message = job.failedReason ?? error.message;
+    this.logger.error(`Job "${job.name}" for document ${documentId} failed outside normal stage handling (likely stalled): ${message}`);
+
+    await this.prisma.toolCall.updateMany({
+      where: { executionId, status: 'running' },
+      data: { status: 'failed', error: message, finishedAt: new Date() },
+    });
+    await this.tracking.failExecution(executionId, message);
+    await this.prisma.document.update({ where: { id: documentId }, data: { status: 'failed' } }).catch(() => undefined);
+    await this.tracking.log(
+      'error',
+      `Ingestion job failed outside normal stage handling: ${job.name}`,
+      { documentId, taskId, jobName: job.name, error: message },
+      executionId,
+    );
   }
 }

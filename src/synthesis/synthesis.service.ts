@@ -1,5 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, Synthesis } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { LlmService } from '../extraction/llm/llm.service';
 import { PromptService } from '../extraction/prompts/prompt.service';
@@ -28,9 +28,13 @@ export interface SynthesisResponse {
   agreement: string;
   disagreement: string;
   gaps: string;
-  citations: { claimId: string; documentTitle: string }[];
+  citations: { claimId: string; documentId: string; documentTitle: string }[];
   createdAt: Date;
+  /** Only populated by the owner-only audit listing -- who asked this question. */
+  askedBy?: string;
 }
+
+const HISTORY_LIMIT = 50;
 
 const NO_INFO_ANSWER =
   'The ingested documents do not contain information relevant to this question. No claims were found to answer it.';
@@ -48,7 +52,7 @@ export class SynthesisService {
     private readonly prompts: PromptService,
   ) {}
 
-  async answer(question: string): Promise<SynthesisResponse> {
+  async answer(question: string, userId: string): Promise<SynthesisResponse> {
     const retrieval = await this.retrieval.retrieve(question);
 
     // Lightweight gap heuristic: nothing retrieved at all -- don't let the model guess
@@ -56,6 +60,7 @@ export class SynthesisService {
     if (retrieval.claims.length === 0) {
       const synthesis = await this.prisma.synthesis.create({
         data: {
+          userId,
           question,
           answer: NO_INFO_ANSWER,
           gaps: {
@@ -87,6 +92,7 @@ export class SynthesisService {
 
     const synthesis = await this.prisma.synthesis.create({
       data: {
+        userId,
         question,
         answer: parsed.answer,
         gaps: gapsColumn satisfies GapsColumn as unknown as Prisma.InputJsonValue,
@@ -99,7 +105,7 @@ export class SynthesisService {
       question,
       parsed.answer,
       gapsColumn,
-      citedClaims.map((c) => ({ claimId: c.id, documentTitle: c.documentTitle })),
+      citedClaims.map((c) => ({ claimId: c.id, documentId: c.documentId, documentTitle: c.documentTitle })),
       synthesis.createdAt,
     );
   }
@@ -123,9 +129,60 @@ export class SynthesisService {
       synthesis.question,
       synthesis.answer,
       { agreement: gapsColumn.agreement ?? '', disagreement: gapsColumn.disagreement ?? '', gaps: gapsColumn.gaps ?? '' },
-      claims.map((c) => ({ claimId: c.id, documentTitle: c.chunk.document.title })),
+      claims.map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title })),
       synthesis.createdAt,
     );
+  }
+
+  /** The caller's own past questions/answers -- an audit trail, not conversational memory. */
+  async listHistory(userId: string): Promise<SynthesisResponse[]> {
+    const rows = await this.prisma.synthesis.findMany({
+      where: { userId },
+      orderBy: { createdAt: 'desc' },
+      take: HISTORY_LIMIT,
+    });
+    return this.rowsToResponses(rows);
+  }
+
+  /** Owner-only audit view: every user's history, with who asked each one. */
+  async listAllHistory(): Promise<SynthesisResponse[]> {
+    const rows = await this.prisma.synthesis.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: HISTORY_LIMIT,
+      include: { user: { select: { email: true } } },
+    });
+    return this.rowsToResponses(rows);
+  }
+
+  // Shared by both listing methods -- batches the citation lookup across all rows in one
+  // query instead of one claim.findMany() per row.
+  private async rowsToResponses(rows: (Synthesis & { user?: { email: string } | null })[]): Promise<SynthesisResponse[]> {
+    const allClaimIds = [...new Set(rows.flatMap((r) => r.citedClaims))];
+    const claims = allClaimIds.length
+      ? await this.prisma.claim.findMany({
+          where: { id: { in: allClaimIds } },
+          include: { chunk: { include: { document: true } } },
+        })
+      : [];
+    const claimsById = new Map(claims.map((c) => [c.id, c]));
+
+    return rows.map((synthesis) => {
+      const gapsColumn = (synthesis.gaps as Partial<GapsColumn> | null) ?? {};
+      const citations = synthesis.citedClaims
+        .map((id) => claimsById.get(id))
+        .filter((c): c is NonNullable<typeof c> => !!c)
+        .map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title }));
+
+      const response = this.toResponse(
+        synthesis.id,
+        synthesis.question,
+        synthesis.answer,
+        { agreement: gapsColumn.agreement ?? '', disagreement: gapsColumn.disagreement ?? '', gaps: gapsColumn.gaps ?? '' },
+        citations,
+        synthesis.createdAt,
+      );
+      return synthesis.user?.email ? { ...response, askedBy: synthesis.user.email } : response;
+    });
   }
 
   private async runSynthesisLlm(question: string, retrieval: RetrievalResult): Promise<SynthesisLlmResponse> {
@@ -181,7 +238,7 @@ export class SynthesisService {
     question: string,
     answer: string,
     gapsColumn: GapsColumn,
-    citations: { claimId: string; documentTitle: string }[],
+    citations: { claimId: string; documentId: string; documentTitle: string }[],
     createdAt: Date,
   ): SynthesisResponse {
     return {
