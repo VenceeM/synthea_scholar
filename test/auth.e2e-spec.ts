@@ -10,8 +10,8 @@ describe('Auth (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
 
-  const ownerEmail = 'owner@synthea.local';
-  const ownerPassword = 'changeme123';
+  const ownerEmail = process.env.SEED_ORG1_OWNER_EMAIL ?? 'owner@aurora.synthea.local';
+  const ownerPassword = process.env.SEED_ORG1_OWNER_PASSWORD ?? 'changeme123';
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -110,7 +110,9 @@ describe('Auth (e2e)', () => {
     const owner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
     const rawKey = 'sk_e2e_' + randomBytes(24).toString('hex');
     const keyHash = createHash('sha256').update(rawKey).digest('hex');
-    const apiKey = await prisma.apiKey.create({ data: { userId: owner.id, name: 'e2e-test-key', keyHash } });
+    const apiKey = await prisma.apiKey.create({
+      data: { organizationId: owner.organizationId, createdByUserId: owner.id, name: 'e2e-test-key', keyHash },
+    });
 
     const viaHeader = await request(app.getHttpServer()).get('/auth/me').set('X-API-Key', rawKey);
     expect(viaHeader.status).toBe(200);

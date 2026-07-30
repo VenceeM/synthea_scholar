@@ -1,5 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { TENANT_PRISMA } from '../../prisma/prisma.module';
+import type { TenantPrismaClient } from '../../prisma/prisma.module';
 import { LlmService } from '../llm/llm.service';
 import { PromptService } from '../prompts/prompt.service';
 import { DETECT_CONTRADICTIONS_PROMPT_NAME, DETECT_CONTRADICTIONS_SYSTEM_PROMPT } from '../prompts/prompt-texts';
@@ -32,12 +34,18 @@ export class ContradictionService {
 
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
     private readonly llm: LlmService,
     private readonly prompts: PromptService,
   ) {}
 
   /** Compares this concept's subject-role claims across documents and writes any genuine Contradiction rows found. */
-  async detectForConcept(conceptId: string): Promise<number> {
+  async detectForConcept(conceptId: string, organizationId: string): Promise<number> {
+    // Verifies the concept belongs to the caller's org before doing anything -- this is the
+    // one place cross-*document* comparison is deliberate by design, so the org boundary
+    // matters more here than anywhere else in the pipeline.
+    const concept = await this.tenantPrisma.concept.findUniqueOrThrow({ where: { id: conceptId, organizationId } });
+
     const conceptClaims = await this.prisma.conceptClaim.findMany({
       where: { conceptId, role: 'subject' },
       include: { claim: { include: { chunk: { include: { document: true } } } } },
@@ -47,7 +55,6 @@ export class ContradictionService {
     const distinctDocumentIds = new Set(claims.map((c) => c.chunk.documentId));
     if (claims.length < 2 || distinctDocumentIds.size < 2) return 0;
 
-    const concept = await this.prisma.concept.findUniqueOrThrow({ where: { id: conceptId } });
     const decisions = await this.askForContradictions(concept.name, claims);
 
     let created = 0;
@@ -55,7 +62,7 @@ export class ContradictionService {
       const claimA = claims[decision.claimAIndex];
       const claimB = claims[decision.claimBIndex];
       if (!claimA || !claimB || claimA.id === claimB.id) continue;
-      if (await this.createContradictionIfNew(conceptId, claimA.id, claimB.id, decision.explanation)) {
+      if (await this.createContradictionIfNew(conceptId, claimA.id, claimB.id, decision.explanation, organizationId)) {
         created++;
       }
     }
@@ -67,10 +74,12 @@ export class ContradictionService {
     claimAId: string,
     claimBId: string,
     explanation: string,
+    organizationId: string,
   ): Promise<boolean> {
-    const existing = await this.prisma.contradiction.findFirst({
+    const existing = await this.tenantPrisma.contradiction.findFirst({
       where: {
         conceptId,
+        organizationId,
         OR: [
           { claimAId, claimBId },
           { claimAId: claimBId, claimBId: claimAId },
@@ -79,8 +88,8 @@ export class ContradictionService {
     });
     if (existing) return false;
 
-    await this.prisma.contradiction.create({
-      data: { conceptId, claimAId, claimBId, explanation, status: 'open' },
+    await this.tenantPrisma.contradiction.create({
+      data: { conceptId, claimAId, claimBId, explanation, status: 'open', organizationId },
     });
     return true;
   }

@@ -1,10 +1,13 @@
-import { ConflictException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { TENANT_PRISMA } from '../prisma/prisma.module';
+import type { TenantPrismaClient } from '../prisma/prisma.module';
+import { orgScopedId } from '../prisma/org-scope.util';
 
 const ACCESS_TOKEN_TTL = '15m';
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -15,6 +18,7 @@ export interface SanitizedUser {
   id: string;
   email: string;
   role: string;
+  organizationId: string;
 }
 
 export interface MemberSummary {
@@ -32,10 +36,23 @@ export interface TokenPair {
   refreshToken: string;
 }
 
+export interface ApiKeySummary {
+  id: string;
+  name: string;
+  scopes: string[];
+  lastUsedAt: Date | null;
+  createdAt: Date;
+}
+
+export interface CreatedApiKey extends ApiKeySummary {
+  rawKey: string;
+}
+
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
   ) {}
@@ -49,12 +66,12 @@ export class AuthService {
     if (!user) return null;
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) return null;
-    return { id: user.id, email: user.email, role: user.role };
+    return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
   }
 
   private signAccessToken(user: SanitizedUser): string {
     return this.jwt.sign(
-      { sub: user.id, email: user.email, role: user.role },
+      { sub: user.id, email: user.email, role: user.role, organizationId: user.organizationId },
       { secret: this.config.get<string>('JWT_ACCESS_SECRET'), expiresIn: ACCESS_TOKEN_TTL },
     );
   }
@@ -101,7 +118,7 @@ export class AuthService {
 
     // rotate: revoke the used token, issue a new pair
     await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
-    return this.login({ id: user.id, email: user.email, role: user.role });
+    return this.login({ id: user.id, email: user.email, role: user.role, organizationId: user.organizationId });
   }
 
   async logout(userId: string, refreshToken: string): Promise<void> {
@@ -119,15 +136,15 @@ export class AuthService {
   async getProfile(userId: string): Promise<SanitizedUser | null> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) return null;
-    return { id: user.id, email: user.email, role: user.role };
+    return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
   }
 
-  async createMember(email: string): Promise<CreatedMember> {
+  async createMember(email: string, organizationId: string): Promise<CreatedMember> {
     const temporaryPassword = this.generateTemporaryPassword();
     try {
       const passwordHash = await bcrypt.hash(temporaryPassword, PASSWORD_HASH_ROUNDS);
       const user = await this.prisma.user.create({
-        data: { email, passwordHash, role: MEMBER_ROLE },
+        data: { email, passwordHash, role: MEMBER_ROLE, organizationId },
       });
       return { id: user.id, email: user.email, createdAt: user.createdAt, temporaryPassword };
     } catch (err) {
@@ -159,20 +176,53 @@ export class AuthService {
     ]);
   }
 
-  async listMembers(): Promise<MemberSummary[]> {
+  async listMembers(organizationId: string): Promise<MemberSummary[]> {
     return this.prisma.user.findMany({
-      where: { role: MEMBER_ROLE },
+      where: { role: MEMBER_ROLE, organizationId },
       select: { id: true, email: true, createdAt: true },
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  async deleteMember(id: string): Promise<void> {
-    const user = await this.prisma.user.findUnique({ where: { id } });
+  async deleteMember(id: string, organizationId: string): Promise<void> {
+    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
     if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
 
+    // ApiKey.createdByUserId -> User has ON DELETE SET NULL, so org-owned keys the
+    // member created survive deletion (they belong to the org, not the member).
     await this.prisma.refreshToken.deleteMany({ where: { userId: id } });
-    await this.prisma.apiKey.deleteMany({ where: { userId: id } });
     await this.prisma.user.delete({ where: { id } });
+  }
+
+  // Org-owned (Phase 9): an external client integrating its own frontend authenticates as
+  // "the org's backend," not as a specific human -- createdByUserId is audit-trail only.
+  async createApiKey(organizationId: string, createdByUserId: string, name: string, scopes: string[]): Promise<CreatedApiKey> {
+    const rawKey = randomBytes(32).toString('base64url');
+    const keyHash = this.hashToken(rawKey);
+    const apiKey = await this.tenantPrisma.apiKey.create({
+      data: { organizationId, createdByUserId, name, keyHash, scopes },
+    });
+    return {
+      id: apiKey.id,
+      name: apiKey.name,
+      scopes: apiKey.scopes,
+      lastUsedAt: apiKey.lastUsedAt,
+      createdAt: apiKey.createdAt,
+      rawKey,
+    };
+  }
+
+  async listApiKeys(organizationId: string): Promise<ApiKeySummary[]> {
+    return this.tenantPrisma.apiKey.findMany({
+      where: { organizationId, revokedAt: null },
+      select: { id: true, name: true, scopes: true, lastUsedAt: true, createdAt: true },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async revokeApiKey(id: string, organizationId: string): Promise<void> {
+    const apiKey = await this.tenantPrisma.apiKey.findUnique({ where: orgScopedId(id, organizationId) });
+    if (!apiKey || apiKey.revokedAt) throw new NotFoundException('API key not found');
+    await this.tenantPrisma.apiKey.update({ where: { id, organizationId }, data: { revokedAt: new Date() } });
   }
 }

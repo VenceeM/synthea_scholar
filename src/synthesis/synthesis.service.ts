@@ -1,6 +1,9 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { Prisma, Synthesis } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { TENANT_PRISMA } from '../prisma/prisma.module';
+import type { TenantPrismaClient } from '../prisma/prisma.module';
+import { orgScopedId } from '../prisma/org-scope.util';
 import { LlmService } from '../extraction/llm/llm.service';
 import { PromptService } from '../extraction/prompts/prompt.service';
 import { SYNTHESIZE_PROMPT_NAME, SYNTHESIZE_SYSTEM_PROMPT } from '../extraction/prompts/prompt-texts';
@@ -47,19 +50,21 @@ export class SynthesisService {
 
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
     private readonly retrieval: RetrievalService,
     private readonly llm: LlmService,
     private readonly prompts: PromptService,
   ) {}
 
-  async answer(question: string, userId: string): Promise<SynthesisResponse> {
-    const retrieval = await this.retrieval.retrieve(question);
+  async answer(question: string, userId: string, organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse> {
+    const retrieval = await this.retrieval.retrieve(question, organizationId, canSeePrivate);
 
     // Lightweight gap heuristic: nothing retrieved at all -- don't let the model guess
     // from general knowledge, per the project's hard rule. Skip the LLM call entirely.
     if (retrieval.claims.length === 0) {
-      const synthesis = await this.prisma.synthesis.create({
+      const synthesis = await this.tenantPrisma.synthesis.create({
         data: {
+          organizationId,
           userId,
           question,
           answer: NO_INFO_ANSWER,
@@ -90,8 +95,9 @@ export class SynthesisService {
 
     const gapsColumn: GapsColumn = { agreement: parsed.agreement, disagreement: parsed.disagreement, gaps: parsed.gaps };
 
-    const synthesis = await this.prisma.synthesis.create({
+    const synthesis = await this.tenantPrisma.synthesis.create({
       data: {
+        organizationId,
         userId,
         question,
         answer: parsed.answer,
@@ -110,8 +116,8 @@ export class SynthesisService {
     );
   }
 
-  async findById(id: string): Promise<SynthesisResponse> {
-    const synthesis = await this.prisma.synthesis.findUnique({ where: { id } });
+  async findById(id: string, organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse> {
+    const synthesis = await this.tenantPrisma.synthesis.findUnique({ where: orgScopedId(id, organizationId) });
     if (!synthesis) throw new NotFoundException('Synthesis not found');
 
     const claims =
@@ -122,6 +128,10 @@ export class SynthesisService {
           })
         : [];
 
+    // Live re-check, not frozen at creation time: a document toggled private after this
+    // synthesis was created must have its citation drop out of the response now.
+    const visibleClaims = canSeePrivate ? claims : claims.filter((c) => !c.chunk.document.isPrivate);
+
     const gapsColumn = (synthesis.gaps as Partial<GapsColumn> | null) ?? {};
 
     return this.toResponse(
@@ -129,34 +139,38 @@ export class SynthesisService {
       synthesis.question,
       synthesis.answer,
       { agreement: gapsColumn.agreement ?? '', disagreement: gapsColumn.disagreement ?? '', gaps: gapsColumn.gaps ?? '' },
-      claims.map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title })),
+      visibleClaims.map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title })),
       synthesis.createdAt,
     );
   }
 
   /** The caller's own past questions/answers -- an audit trail, not conversational memory. */
-  async listHistory(userId: string): Promise<SynthesisResponse[]> {
-    const rows = await this.prisma.synthesis.findMany({
-      where: { userId },
+  async listHistory(userId: string, organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse[]> {
+    const rows = await this.tenantPrisma.synthesis.findMany({
+      where: { userId, organizationId },
       orderBy: { createdAt: 'desc' },
       take: HISTORY_LIMIT,
     });
-    return this.rowsToResponses(rows);
+    return this.rowsToResponses(rows, canSeePrivate);
   }
 
-  /** Owner-only audit view: every user's history, with who asked each one. */
-  async listAllHistory(): Promise<SynthesisResponse[]> {
-    const rows = await this.prisma.synthesis.findMany({
+  /** Owner-only audit view: every user's history within the caller's own org, with who asked each one. */
+  async listAllHistory(organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse[]> {
+    const rows = await this.tenantPrisma.synthesis.findMany({
+      where: { organizationId },
       orderBy: { createdAt: 'desc' },
       take: HISTORY_LIMIT,
       include: { user: { select: { email: true } } },
     });
-    return this.rowsToResponses(rows);
+    return this.rowsToResponses(rows, canSeePrivate);
   }
 
   // Shared by both listing methods -- batches the citation lookup across all rows in one
   // query instead of one claim.findMany() per row.
-  private async rowsToResponses(rows: (Synthesis & { user?: { email: string } | null })[]): Promise<SynthesisResponse[]> {
+  private async rowsToResponses(
+    rows: (Synthesis & { user?: { email: string } | null })[],
+    canSeePrivate: boolean,
+  ): Promise<SynthesisResponse[]> {
     const allClaimIds = [...new Set(rows.flatMap((r) => r.citedClaims))];
     const claims = allClaimIds.length
       ? await this.prisma.claim.findMany({
@@ -164,7 +178,9 @@ export class SynthesisService {
           include: { chunk: { include: { document: true } } },
         })
       : [];
-    const claimsById = new Map(claims.map((c) => [c.id, c]));
+    // Live re-check, not frozen at creation time -- see findById's comment above.
+    const visibleClaims = canSeePrivate ? claims : claims.filter((c) => !c.chunk.document.isPrivate);
+    const claimsById = new Map(visibleClaims.map((c) => [c.id, c]));
 
     return rows.map((synthesis) => {
       const gapsColumn = (synthesis.gaps as Partial<GapsColumn> | null) ?? {};

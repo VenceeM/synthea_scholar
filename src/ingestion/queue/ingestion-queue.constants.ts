@@ -14,4 +14,5 @@ export interface IngestionJobData {
   documentId: string;
   taskId: string;
   executionId: string;
+  organizationId: string;
 }

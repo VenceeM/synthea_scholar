@@ -17,6 +17,8 @@ export class RolesGuard implements CanActivate {
     if (!requiredRoles || requiredRoles.length === 0) return true;
 
     const user = context.switchToHttp().getRequest().user as AuthenticatedUser | undefined;
+    if (user?.apiKeyId) return true; // API-key callers are governed by scope (ScopesGuard), not role
+
     if (!user?.role || !requiredRoles.includes(user.role)) {
       throw new ForbiddenException('You do not have permission to perform this action');
     }

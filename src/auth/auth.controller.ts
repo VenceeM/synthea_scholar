@@ -8,6 +8,7 @@ import { RefreshDto } from './dto/refresh.dto';
 import { LogoutDto } from './dto/logout.dto';
 import { CreateMemberDto } from './dto/create-member.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { Public } from './decorators/public.decorator';
@@ -88,23 +89,48 @@ export class AuthController {
   @Roles('owner')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('members')
-  async createMember(@Body() dto: CreateMemberDto) {
-    return this.authService.createMember(dto.email);
+  async createMember(@Body() dto: CreateMemberDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.createMember(dto.email, user.organizationId);
   }
 
   @UseGuards(RolesGuard)
   @Roles('owner')
   @Get('members')
-  async listMembers() {
-    return this.authService.listMembers();
+  async listMembers(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.listMembers(user.organizationId);
   }
 
   @UseGuards(RolesGuard)
   @Roles('owner')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Delete('members/:id')
-  async deleteMember(@Param('id') id: string) {
-    await this.authService.deleteMember(id);
+  async deleteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    await this.authService.deleteMember(id, user.organizationId);
+  }
+
+  // Org-owned API keys for programmatic/automation callers (e.g. an external client's own
+  // backend integrating against this API) -- owner-only to issue/list/revoke, same as members.
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('api-keys')
+  async createApiKey(@Body() dto: CreateApiKeyDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.createApiKey(user.organizationId, user.userId, dto.name, dto.scopes);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Get('api-keys')
+  async listApiKeys(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.listApiKeys(user.organizationId);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Delete('api-keys/:id')
+  async revokeApiKey(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    await this.authService.revokeApiKey(id, user.organizationId);
   }
 
   private setRefreshCookie(res: Response, refreshToken: TokenPair['refreshToken']): void {

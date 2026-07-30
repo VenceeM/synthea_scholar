@@ -8,6 +8,7 @@ interface AccessTokenPayload {
   sub: string;
   email: string;
   role: string;
+  organizationId: string;
 }
 
 @Injectable()
@@ -21,6 +22,6 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   }
 
   validate(payload: AccessTokenPayload): AuthenticatedUser {
-    return { userId: payload.sub, email: payload.email, role: payload.role };
+    return { userId: payload.sub, email: payload.email, role: payload.role, organizationId: payload.organizationId };
   }
 }

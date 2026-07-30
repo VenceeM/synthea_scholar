@@ -7,8 +7,10 @@ import {
   Body,
   Controller,
   Get,
+  Inject,
   NotFoundException,
   Param,
+  Patch,
   Post,
   Res,
   StreamableFile,
@@ -23,7 +25,11 @@ import { memoryStorage } from 'multer';
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { PrismaService } from '../prisma/prisma.service';
+import { TENANT_PRISMA } from '../prisma/prisma.module';
+import type { TenantPrismaClient } from '../prisma/prisma.module';
+import { orgScopedId } from '../prisma/org-scope.util';
 import { CreateDocumentDto } from './dto/create-document.dto';
+import { UpdateDocumentVisibilityDto } from './dto/update-document-visibility.dto';
 import { DocumentUploadValidationPipe } from '../common/file-upload/document-upload-validation.pipe';
 import { MAX_ITEMS_PER_BATCH, MAX_UPLOAD_SIZE_BYTES } from '../common/file-upload/file-upload.constants';
 import { sanitizeFilename } from '../common/file-upload/sanitize-filename';
@@ -31,6 +37,10 @@ import { INGESTION_JOBS, INGESTION_QUEUE } from './queue/ingestion-queue.constan
 import type { IngestionJobData } from './queue/ingestion-queue.constants';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { ScopesGuard } from '../auth/guards/scopes.guard';
+import { Scopes } from '../auth/decorators/scopes.decorator';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import type { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
 
 const UPLOAD_DIR = join(process.cwd(), 'uploads');
 
@@ -57,6 +67,7 @@ interface NewDocumentInput {
   sourceType: string;
   filePath: string | null;
   sourceUrl: string | null;
+  isPrivate: boolean;
 }
 
 interface CreatedDocumentSummary {
@@ -72,23 +83,27 @@ interface BatchUploadResponse {
 }
 
 // Owner-only entirely -- members are restricted to Query, per product decision.
+// ScopesGuard is a no-op for JWT/user callers; it only enforces on API-key callers.
 @Controller('documents')
-@UseGuards(RolesGuard)
+@UseGuards(RolesGuard, ScopesGuard)
 @Roles('owner')
 export class IngestionController {
   private readonly uploadValidationPipe = new DocumentUploadValidationPipe();
 
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
     @InjectQueue(INGESTION_QUEUE) private readonly queue: Queue<IngestionJobData>,
   ) {}
 
   @Post()
+  @Scopes('documents:write')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @UseInterceptors(FilesInterceptor('files', MAX_ITEMS_PER_BATCH, { storage: memoryStorage(), limits: { fileSize: MAX_UPLOAD_SIZE_BYTES } }))
   async create(
     @UploadedFiles() files: Express.Multer.File[] | undefined,
     @Body() dto: CreateDocumentDto,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<BatchUploadResponse> {
     const uploadedFiles = files ?? [];
     const urls = dto.urls ?? [];
@@ -117,12 +132,16 @@ export class IngestionController {
         const filePath = join(UPLOAD_DIR, `${randomUUID()}-${validated.originalname}`);
         await writeFile(filePath, validated.buffer);
 
-        const summary = await this.createDocumentAndEnqueue({
-          title: isSingleItem ? (dto.title ?? validated.originalname) : validated.originalname,
-          sourceType,
-          filePath,
-          sourceUrl: null,
-        });
+        const summary = await this.createDocumentAndEnqueue(
+          {
+            title: isSingleItem ? (dto.title ?? validated.originalname) : validated.originalname,
+            sourceType,
+            filePath,
+            sourceUrl: null,
+            isPrivate: dto.isPrivate ?? false,
+          },
+          user.organizationId,
+        );
         created.push({ source: file.originalname, ...summary });
       } catch (err) {
         failed.push({ source: file.originalname, error: err instanceof Error ? err.message : 'Upload failed' });
@@ -131,12 +150,16 @@ export class IngestionController {
 
     for (const url of urls) {
       try {
-        const summary = await this.createDocumentAndEnqueue({
-          title: isSingleItem ? (dto.title ?? url) : url,
-          sourceType: 'web',
-          filePath: null,
-          sourceUrl: url,
-        });
+        const summary = await this.createDocumentAndEnqueue(
+          {
+            title: isSingleItem ? (dto.title ?? url) : url,
+            sourceType: 'web',
+            filePath: null,
+            sourceUrl: url,
+            isPrivate: dto.isPrivate ?? false,
+          },
+          user.organizationId,
+        );
         created.push({ source: url, ...summary });
       } catch (err) {
         failed.push({ source: url, error: err instanceof Error ? err.message : 'Upload failed' });
@@ -146,13 +169,15 @@ export class IngestionController {
     return { created, failed };
   }
 
-  private async createDocumentAndEnqueue(input: NewDocumentInput): Promise<CreatedDocumentSummary> {
-    const document = await this.prisma.document.create({
+  private async createDocumentAndEnqueue(input: NewDocumentInput, organizationId: string): Promise<CreatedDocumentSummary> {
+    const document = await this.tenantPrisma.document.create({
       data: {
+        organizationId,
         title: input.title,
         sourceType: input.sourceType,
         filePath: input.filePath,
         sourceUrl: input.sourceUrl,
+        isPrivate: input.isPrivate,
         status: 'pending',
       },
     });
@@ -166,22 +191,43 @@ export class IngestionController {
       documentId: document.id,
       taskId: task.id,
       executionId: execution.id,
+      organizationId,
     });
 
     return { id: document.id, title: document.title, status: document.status, taskId: task.id };
   }
 
   @Get()
-  async findAll() {
-    return this.prisma.document.findMany({
+  @Scopes('documents:read')
+  async findAll(@CurrentUser() user: AuthenticatedUser) {
+    return this.tenantPrisma.document.findMany({
+      where: { organizationId: user.organizationId },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, title: true, sourceType: true, sourceUrl: true, status: true, createdAt: true },
+      select: { id: true, title: true, sourceType: true, sourceUrl: true, status: true, isPrivate: true, createdAt: true },
     });
   }
 
+  @Patch(':id/visibility')
+  @Scopes('documents:write')
+  async setVisibility(
+    @Param('id') id: string,
+    @Body() dto: UpdateDocumentVisibilityDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const existing = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
+    if (!existing) throw new NotFoundException('Document not found');
+
+    const document = await this.tenantPrisma.document.update({
+      where: orgScopedId(id, user.organizationId),
+      data: { isPrivate: dto.isPrivate },
+    });
+    return { id: document.id, isPrivate: document.isPrivate };
+  }
+
   @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const document = await this.prisma.document.findUnique({ where: { id } });
+  @Scopes('documents:read')
+  async findOne(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    const document = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
     if (!document) throw new NotFoundException('Document not found');
 
     // don't dump the full parsed raw text blob into a status-check response
@@ -192,8 +238,13 @@ export class IngestionController {
   }
 
   @Get(':id/file')
-  async downloadFile(@Param('id') id: string, @Res({ passthrough: true }) res: Response): Promise<StreamableFile> {
-    const document = await this.prisma.document.findUnique({ where: { id } });
+  @Scopes('documents:read')
+  async downloadFile(
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<StreamableFile> {
+    const document = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
     if (!document) throw new NotFoundException('Document not found');
     if (!document.filePath) throw new NotFoundException('No source file is stored for this document');
 
@@ -216,8 +267,9 @@ export class IngestionController {
   }
 
   @Get(':id/chunks')
-  async findChunks(@Param('id') id: string) {
-    const document = await this.prisma.document.findUnique({ where: { id } });
+  @Scopes('documents:read')
+  async findChunks(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    const document = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
     if (!document) throw new NotFoundException('Document not found');
 
     return this.prisma.chunk.findMany({

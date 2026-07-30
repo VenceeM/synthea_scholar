@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { EmbeddingProvider } from './embedding-provider.interface';
 
 const VOYAGE_EMBEDDINGS_URL = 'https://api.voyageai.com/v1/embeddings';
-const EMBEDDING_MODEL = 'voyage-3'; // 1024 dims
+const EMBEDDING_MODEL = 'voyage-4-lite'; // 1024 dims default (cheaper than voyage-3, and covered by Voyage's 200M free-token allowance for current-gen models)
 
 interface VoyageEmbeddingResponse {
   data: { embedding: number[]; index: number }[];

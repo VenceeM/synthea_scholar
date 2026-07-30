@@ -1,5 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { TENANT_PRISMA } from '../prisma/prisma.module';
+import type { TenantPrismaClient } from '../prisma/prisma.module';
 import { EmbeddingService } from '../ingestion/embedding/embedding.service';
 
 const TOP_N_CHUNKS = 8;
@@ -39,17 +41,28 @@ export interface RetrievalResult {
 export class RetrievalService {
   constructor(
     private readonly prisma: PrismaService,
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
     private readonly embedding: EmbeddingService,
   ) {}
 
-  async retrieve(question: string): Promise<RetrievalResult> {
+  async retrieve(question: string, organizationId: string, canSeePrivate: boolean): Promise<RetrievalResult> {
     const [queryEmbedding] = await this.embedding.embedTexts([question]);
     const vectorLiteral = `[${queryEmbedding.join(',')}]`;
 
+    // Chunk has no organizationId of its own -- join through Document since it's the
+    // parent that owns tenancy. This is the single highest-value scoping fix in the whole
+    // pipeline: without it, one org's /query could retrieve and cite another org's claims.
+    // Same join also enforces document privacy: a caller who can't see private documents
+    // (canSeePrivate=false) never gets a private document's chunks back from this search.
     const topChunks = await this.prisma.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT id FROM "Chunk" WHERE embedding IS NOT NULL ORDER BY embedding <=> $1::vector ASC LIMIT $2`,
+      `SELECT c.id FROM "Chunk" c
+       JOIN "Document" d ON d.id = c."documentId"
+       WHERE c.embedding IS NOT NULL AND d."organizationId" = $2 AND (d."isPrivate" = false OR $4 = true)
+       ORDER BY c.embedding <=> $1::vector ASC LIMIT $3`,
       vectorLiteral,
+      organizationId,
       TOP_N_CHUNKS,
+      canSeePrivate,
     );
     const chunkIds = topChunks.map((c) => c.id);
     if (chunkIds.length === 0) {
@@ -57,7 +70,10 @@ export class RetrievalService {
     }
 
     const claimRows = await this.prisma.claim.findMany({
-      where: { chunkId: { in: chunkIds } },
+      where: {
+        chunkId: { in: chunkIds },
+        chunk: { document: { organizationId, isPrivate: canSeePrivate ? undefined : false } },
+      },
       include: { chunk: { include: { document: true } }, concepts: true },
     });
 
@@ -74,12 +90,14 @@ export class RetrievalService {
     const conceptIds = [...new Set(claimRows.flatMap((c) => c.concepts.map((cc) => cc.conceptId)))];
 
     const concepts =
-      conceptIds.length > 0 ? await this.prisma.concept.findMany({ where: { id: { in: conceptIds } } }) : [];
+      conceptIds.length > 0
+        ? await this.tenantPrisma.concept.findMany({ where: { id: { in: conceptIds }, organizationId } })
+        : [];
 
     const relationshipRows =
       conceptIds.length > 0
-        ? await this.prisma.relationship.findMany({
-            where: { OR: [{ fromId: { in: conceptIds } }, { toId: { in: conceptIds } }] },
+        ? await this.tenantPrisma.relationship.findMany({
+            where: { organizationId, OR: [{ fromId: { in: conceptIds } }, { toId: { in: conceptIds } }] },
             include: { from: true, to: true },
           })
         : [];
@@ -91,7 +109,9 @@ export class RetrievalService {
 
     const contradictionRows =
       conceptIds.length > 0
-        ? await this.prisma.contradiction.findMany({ where: { conceptId: { in: conceptIds }, status: 'open' } })
+        ? await this.tenantPrisma.contradiction.findMany({
+            where: { conceptId: { in: conceptIds }, status: 'open', organizationId },
+          })
         : [];
     const contradictions: RetrievedContradiction[] = contradictionRows.map((c) => ({
       conceptName: concepts.find((x) => x.id === c.conceptId)?.name ?? 'unknown concept',

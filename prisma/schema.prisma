@@ -145,26 +145,55 @@ model Log {
 // Documents → Chunks (+embeddings) → Claims → Concepts → Relationships → Contradictions → Synthesis
 // ---------------------------------------------------------------------------
 
-model User {
-  id            String         @id @default(cuid())
-  email         String         @unique
-  passwordHash  String
-  role          String         @default("owner") // single-tenant: owner/admin only for now
-  apiKeys       ApiKey[]
-  refreshTokens RefreshToken[]
-  syntheses     Synthesis[]
-  createdAt     DateTime       @default(now())
+// Phase 9: tenant boundary. Chunk/Claim/ConceptClaim deliberately have no
+// organizationId of their own -- they inherit tenancy through Document/Concept.
+model Organization {
+  id             String          @id @default(cuid())
+  name           String
+  slug           String          @unique // for subdomains/API routing if needed later
+  plan           String          @default("free") // free, pro, enterprise -- ties to future billing
+  users          User[]
+  documents      Document[]
+  concepts       Concept[]
+  relationships  Relationship[]
+  contradictions Contradiction[]
+  syntheses      Synthesis[]
+  apiKeys        ApiKey[]
+  createdAt      DateTime        @default(now())
 }
 
+model User {
+  id             String         @id @default(cuid())
+  organizationId String
+  organization   Organization   @relation(fields: [organizationId], references: [id])
+  email          String         @unique
+  passwordHash   String
+  role           String         @default("owner") // role within the organization: owner/member
+  createdApiKeys ApiKey[]       @relation("ApiKeyCreatedBy")
+  refreshTokens  RefreshToken[]
+  syntheses      Synthesis[]
+  createdAt      DateTime       @default(now())
+
+  @@index([organizationId])
+}
+
+// Org-owned, not user-owned (Phase 9): an external client integrating its own
+// frontend authenticates as "the org's backend," not as a specific human.
+// createdByUserId is kept only for an audit trail.
 model ApiKey {
-  id         String    @id @default(cuid())
-  userId     String
-  user       User      @relation(fields: [userId], references: [id])
-  name       String
-  keyHash    String    @unique // store only a hash, never the raw key
-  lastUsedAt DateTime?
-  revokedAt  DateTime?
-  createdAt  DateTime  @default(now())
+  id              String       @id @default(cuid())
+  organizationId  String
+  organization    Organization @relation(fields: [organizationId], references: [id])
+  createdByUserId String?
+  createdBy       User?        @relation("ApiKeyCreatedBy", fields: [createdByUserId], references: [id])
+  name            String
+  keyHash         String       @unique // store only a hash, never the raw key
+  scopes          String[]     @default([])
+  lastUsedAt      DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime     @default(now())
+
+  @@index([organizationId])
 }
 
 model RefreshToken {
@@ -178,15 +207,20 @@ model RefreshToken {
 }
 
 model Document {
-  id         String   @id @default(cuid())
-  title      String
-  sourceType String // pdf, docx, web, text
-  sourceUrl  String?
-  filePath   String?
-  status     String // pending, parsing, chunked, failed
-  metadata   Json?
-  chunks     Chunk[]
-  createdAt  DateTime @default(now())
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  title          String
+  sourceType     String // pdf, docx, web, text
+  sourceUrl      String?
+  filePath       String?
+  status         String // pending, parsing, chunked, failed
+  metadata       Json?
+  isPrivate      Boolean      @default(false) // owner-toggleable; private docs are excluded from member-visible reads
+  chunks         Chunk[]
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId])
 }
 
 model Chunk {
@@ -195,7 +229,7 @@ model Chunk {
   document   Document                     @relation(fields: [documentId], references: [id])
   content    String
   order      Int
-  embedding  Unsupported("vector(3072)")? // match embedding model dims -- currently gemini-embedding-2
+  embedding  Unsupported("vector(4096)")? // match embedding model dims -- currently qwen3-embedding:8b (local Ollama)
   claims     Claim[]
   createdAt  DateTime                     @default(now())
 }
@@ -214,14 +248,20 @@ model Claim {
 }
 
 model Concept {
-  id            String                       @id @default(cuid())
-  name          String                       @unique
-  aliases       String[]
-  description   String?
-  embedding     Unsupported("vector(3072)")? // for embedding-similarity concept resolution -- gemini-embedding-2 dims
-  claims        ConceptClaim[]
-  fromRelations Relationship[]               @relation("FromConcept")
-  toRelations   Relationship[]               @relation("ToConcept")
+  id             String                       @id @default(cuid())
+  organizationId String
+  organization   Organization                 @relation(fields: [organizationId], references: [id])
+  name           String
+  aliases        String[]
+  description    String?
+  embedding      Unsupported("vector(4096)")? // for embedding-similarity concept resolution -- qwen3-embedding:8b dims (local Ollama)
+  claims         ConceptClaim[]
+  fromRelations  Relationship[]               @relation("FromConcept")
+  toRelations    Relationship[]               @relation("ToConcept")
+
+  // Phase 9: scoped per-org, not globally -- two orgs can each have their own
+  // "MPPT Controller" concept without colliding onto the same row.
+  @@unique([organizationId, name])
 }
 
 model ConceptClaim {
@@ -236,32 +276,47 @@ model ConceptClaim {
 }
 
 model Relationship {
-  id           String   @id @default(cuid())
-  fromId       String
-  from         Concept  @relation("FromConcept", fields: [fromId], references: [id])
-  toId         String
-  to           Concept  @relation("ToConcept", fields: [toId], references: [id])
-  label        String // e.g. "reduces", "charges", "regulated by"
-  sourceClaims String[] // claim ids supporting this edge
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  fromId         String
+  from           Concept      @relation("FromConcept", fields: [fromId], references: [id])
+  toId           String
+  to             Concept      @relation("ToConcept", fields: [toId], references: [id])
+  label          String // e.g. "reduces", "charges", "regulated by"
+  sourceClaims   String[] // claim ids supporting this edge
+
+  @@index([organizationId])
 }
 
+// organizationId is denormalized directly onto this row at creation time
+// (Phase 9) rather than derived via a join -- conceptId/claimAId/claimBId are
+// bare strings with no declared Prisma relation, so there is no join path.
 model Contradiction {
-  id          String   @id @default(cuid())
-  conceptId   String
-  claimAId    String
-  claimBId    String
-  explanation String?
-  status      String // open, resolved, explained
-  createdAt   DateTime @default(now())
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  conceptId      String
+  claimAId       String
+  claimBId       String
+  explanation    String?
+  status         String // open, resolved, explained
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId])
 }
 
 model Synthesis {
-  id          String   @id @default(cuid())
-  userId      String? // nullable: rows predating this column, or a since-deleted member (see AuthService.deleteMember)
-  user        User?    @relation(fields: [userId], references: [id])
-  question    String
-  answer      String
-  gaps        Json?
-  citedClaims String[]
-  createdAt   DateTime @default(now())
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String? // nullable: rows predating this column, or a since-deleted member (see AuthService.deleteMember)
+  user           User?        @relation(fields: [userId], references: [id])
+  question       String
+  answer         String
+  gaps           Json?
+  citedClaims    String[]
+  createdAt      DateTime     @default(now())
+
+  @@index([organizationId])
 }
