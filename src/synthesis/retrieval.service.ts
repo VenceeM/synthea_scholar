@@ -128,4 +128,35 @@ export class RetrievalService {
       contradictions,
     };
   }
+
+  /**
+   * Knowledge Gaps "Recommended Documents": the closest documents to a gap's question by
+   * embedding distance, even though none of them fully answered it originally -- no
+   * threshold beyond top-N, same convention as retrieve(). Grouped by document (MIN distance
+   * across its chunks) rather than returning individual chunks.
+   */
+  async suggestDocuments(
+    question: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+    limit: number,
+  ): Promise<{ id: string; title: string; distance: number }[]> {
+    const [queryEmbedding] = await this.embedding.embedTexts([question]);
+    const vectorLiteral = `[${queryEmbedding.join(',')}]`;
+
+    // Same by-hand org + privacy scoping as retrieve() above -- raw SQL bypasses the Prisma
+    // tenant-scope extension entirely, so this must be replicated exactly here too.
+    return this.prisma.$queryRawUnsafe<{ id: string; title: string; distance: number }[]>(
+      `SELECT d.id, d.title, MIN(c.embedding <=> $1::vector) AS distance
+       FROM "Chunk" c
+       JOIN "Document" d ON d.id = c."documentId"
+       WHERE c.embedding IS NOT NULL AND d."organizationId" = $2 AND (d."isPrivate" = false OR $4 = true)
+       GROUP BY d.id, d.title
+       ORDER BY distance ASC LIMIT $3`,
+      vectorLiteral,
+      organizationId,
+      limit,
+      canSeePrivate,
+    );
+  }
 }

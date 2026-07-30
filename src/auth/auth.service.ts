@@ -19,11 +19,15 @@ export interface SanitizedUser {
   email: string;
   role: string;
   organizationId: string;
+  department: string | null;
+  team: string | null;
 }
 
 export interface MemberSummary {
   id: string;
   email: string;
+  department: string | null;
+  team: string | null;
   createdAt: Date;
 }
 
@@ -66,7 +70,14 @@ export class AuthService {
     if (!user) return null;
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) return null;
-    return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      organizationId: user.organizationId,
+      department: user.department,
+      team: user.team,
+    };
   }
 
   private signAccessToken(user: SanitizedUser): string {
@@ -118,7 +129,14 @@ export class AuthService {
 
     // rotate: revoke the used token, issue a new pair
     await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
-    return this.login({ id: user.id, email: user.email, role: user.role, organizationId: user.organizationId });
+    return this.login({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      organizationId: user.organizationId,
+      department: user.department,
+      team: user.team,
+    });
   }
 
   async logout(userId: string, refreshToken: string): Promise<void> {
@@ -136,17 +154,57 @@ export class AuthService {
   async getProfile(userId: string): Promise<SanitizedUser | null> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) return null;
-    return { id: user.id, email: user.email, role: user.role, organizationId: user.organizationId };
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      organizationId: user.organizationId,
+      department: user.department,
+      team: user.team,
+    };
   }
 
-  async createMember(email: string, organizationId: string): Promise<CreatedMember> {
+  async updateProfile(userId: string, updates: { department?: string; team?: string }): Promise<SanitizedUser> {
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: { department: updates.department, team: updates.team },
+    });
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      organizationId: user.organizationId,
+      department: user.department,
+      team: user.team,
+    };
+  }
+
+  async createMember(
+    email: string,
+    organizationId: string,
+    profile?: { department?: string; team?: string },
+  ): Promise<CreatedMember> {
     const temporaryPassword = this.generateTemporaryPassword();
     try {
       const passwordHash = await bcrypt.hash(temporaryPassword, PASSWORD_HASH_ROUNDS);
       const user = await this.prisma.user.create({
-        data: { email, passwordHash, role: MEMBER_ROLE, organizationId },
+        data: {
+          email,
+          passwordHash,
+          role: MEMBER_ROLE,
+          organizationId,
+          department: profile?.department,
+          team: profile?.team,
+        },
       });
-      return { id: user.id, email: user.email, createdAt: user.createdAt, temporaryPassword };
+      return {
+        id: user.id,
+        email: user.email,
+        department: user.department,
+        team: user.team,
+        createdAt: user.createdAt,
+        temporaryPassword,
+      };
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         throw new ConflictException('A user with this email already exists');
@@ -179,7 +237,7 @@ export class AuthService {
   async listMembers(organizationId: string): Promise<MemberSummary[]> {
     return this.prisma.user.findMany({
       where: { role: MEMBER_ROLE, organizationId },
-      select: { id: true, email: true, createdAt: true },
+      select: { id: true, email: true, department: true, team: true, createdAt: true },
       orderBy: { createdAt: 'desc' },
     });
   }

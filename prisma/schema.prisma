@@ -76,6 +76,13 @@ model Task {
   executions Execution[]
   createdAt  DateTime    @default(now())
   updatedAt  DateTime    @updatedAt
+  // Added for the Audit Report feature -- nullable/additive, not backfilled. Tasks created
+  // before this migration won't carry these and won't appear in the audit trail.
+  documentId     String?
+  organizationId String?
+
+  @@index([organizationId])
+  @@index([documentId])
 }
 
 model Execution {
@@ -159,6 +166,8 @@ model Organization {
   contradictions Contradiction[]
   syntheses      Synthesis[]
   apiKeys        ApiKey[]
+  auditRuns      AuditRun[]
+  knowledgeGaps  KnowledgeGap[]
   createdAt      DateTime        @default(now())
 }
 
@@ -169,9 +178,13 @@ model User {
   email          String         @unique
   passwordHash   String
   role           String         @default("owner") // role within the organization: owner/member
+  department     String? // lightweight free-text grouping, for Reports filtering -- not a managed entity
+  team           String?
   createdApiKeys ApiKey[]       @relation("ApiKeyCreatedBy")
   refreshTokens  RefreshToken[]
   syntheses      Synthesis[]
+  auditRuns      AuditRun[]
+  uploadedDocuments Document[]
   createdAt      DateTime       @default(now())
 
   @@index([organizationId])
@@ -207,18 +220,28 @@ model RefreshToken {
 }
 
 model Document {
-  id             String       @id @default(cuid())
-  organizationId String
-  organization   Organization @relation(fields: [organizationId], references: [id])
-  title          String
-  sourceType     String // pdf, docx, web, text
-  sourceUrl      String?
-  filePath       String?
-  status         String // pending, parsing, chunked, failed
-  metadata       Json?
-  isPrivate      Boolean      @default(false) // owner-toggleable; private docs are excluded from member-visible reads
-  chunks         Chunk[]
-  createdAt      DateTime     @default(now())
+  id               String       @id @default(cuid())
+  organizationId   String
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  title            String
+  sourceType       String // pdf, docx, web, text
+  sourceUrl        String?
+  filePath         String?
+  // Internal pipeline stages -- pending, parsing, chunking, embedding, chunked,
+  // extracting_claims, resolving_concepts, building_relationships, understood,
+  // detecting_contradictions, analyzed (terminal success), failed (terminal failure).
+  // Never renamed for UI purposes -- see document-status.util.ts, which maps these down
+  // to a 4-value display status (pending/processing/indexed/failed) instead.
+  status           String
+  metadata         Json?
+  isPrivate        Boolean      @default(false) // owner-toggleable; private docs are excluded from member-visible reads
+  collection       String? // free text, same convention as User.department/team
+  uploadedByUserId String? // nullable: docs predating this column, or a since-deleted member
+  uploadedBy       User?        @relation(fields: [uploadedByUserId], references: [id])
+  version          Int          @default(1) // static for now -- no re-upload/replace feature exists to increment it
+  chunks           Chunk[]
+  updatedAt        DateTime     @updatedAt
+  createdAt        DateTime     @default(now())
 
   @@index([organizationId])
 }
@@ -300,7 +323,10 @@ model Contradiction {
   claimAId       String
   claimBId       String
   explanation    String?
-  status         String // open, resolved, explained
+  status         String       @default("open") // open | under_review | resolved | ignored
+  severity       String? // low | medium | high | critical -- null until triaged
+  assignedOwner  String? // free text, same convention as User.department/team and KnowledgeGap.assignedOwner
+  updatedAt      DateTime     @updatedAt
   createdAt      DateTime     @default(now())
 
   @@index([organizationId])
@@ -317,6 +343,57 @@ model Synthesis {
   gaps           Json?
   citedClaims    String[]
   createdAt      DateTime     @default(now())
+  knowledgeGap   KnowledgeGap?
+
+  @@index([organizationId])
+}
+
+// One-to-one with Synthesis -- holds only triage workflow state (status/severity/owner),
+// not question/answer/gap text, which stay on Synthesis and are joined live. Created
+// automatically whenever a gap-flagged query happens (see SynthesisService.answer()), plus
+// a one-time migration backfill for gaps that predate this table -- every gap-flagged
+// Synthesis row always has exactly one KnowledgeGap row, no nullable-relation edge cases.
+model KnowledgeGap {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  synthesisId    String       @unique
+  synthesis      Synthesis    @relation(fields: [synthesisId], references: [id])
+  status         String       @default("missing") // missing | in_progress | resolved
+  severity       String? // low | medium | high | critical -- null until the owner triages it
+  assignedOwner  String? // free text, same convention as User.department/team
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId])
+}
+
+// Audit Center v1: a run is a snapshot/report over already-detected Contradiction and
+// gap-flagged Synthesis rows (no new detection logic) -- counts and included-row ids are
+// frozen at creation time, but drill-down re-fetches those rows live so a later resolution
+// shows up when viewing an old run.
+model AuditRun {
+  id                 String       @id @default(cuid())
+  organizationId     String
+  organization       Organization @relation(fields: [organizationId], references: [id])
+  number             Int // per-org sequential display number ("Audit #27") -- count()+1 at creation
+  scope              String // "all" | "documents"
+  documentIds        String[] // the user's input when scope="documents"; empty when "all"
+  types              String[] // subset of ["contradictions","gaps"]
+  documentCount      Int
+  claimCount         Int
+  contradictionCount Int
+  gapCount           Int
+  contradictionIds   String[] // snapshot -- which Contradiction rows were included
+  gapSynthesisIds    String[] // snapshot -- which gap-flagged Synthesis rows were included
+  // Org-wide Knowledge Health Score at creation time (same formula as DashboardService),
+  // regardless of this run's own scope -- lets Reports chart one consistent trend line.
+  // Nullable: runs created before this field existed have no historical value to backfill.
+  healthScore        Int?
+  executiveSummary   String?
+  createdByUserId    String?
+  createdBy          User?        @relation(fields: [createdByUserId], references: [id])
+  createdAt          DateTime     @default(now())
 
   @@index([organizationId])
 }

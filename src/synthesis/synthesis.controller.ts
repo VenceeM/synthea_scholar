@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { SynthesisService } from './synthesis.service';
 import { CreateQueryDto } from './dto/create-query.dto';
+import { ListGapsQueryDto } from './dto/list-gaps-query.dto';
+import { UpdateKnowledgeGapDto } from './dto/update-knowledge-gap.dto';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { ScopesGuard } from '../auth/guards/scopes.guard';
@@ -37,5 +39,41 @@ export class SynthesisController {
   @Get('history/all')
   async allHistory(@CurrentUser() user: AuthenticatedUser) {
     return this.synthesis.listAllHistory(user.organizationId, canSeePrivateDocuments(user));
+  }
+
+  // Owner-only register of past queries that surfaced a knowledge gap. Separate route/scope
+  // from history/all so existing consumers of that endpoint are unaffected.
+  @UseGuards(RolesGuard, ScopesGuard)
+  @Roles('owner')
+  @Scopes('gaps:read')
+  @Get('gaps')
+  async gapRegister(@Query() query: ListGapsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    return this.synthesis.listGapRegister(user.organizationId, canSeePrivateDocuments(user), query.page ?? 1, query.pageSize ?? 20, {
+      status: query.status,
+      severity: query.severity,
+      assignedOwner: query.assignedOwner,
+    });
+  }
+
+  // Triage actions -- assign owner, set severity, change status (including the mockup's
+  // explicit "Mark resolved" shortcut, which the frontend implements as status: 'resolved').
+  @UseGuards(RolesGuard, ScopesGuard)
+  @Roles('owner')
+  @Scopes('gaps:write')
+  @Patch('gaps/:synthesisId')
+  async updateGap(
+    @Param('synthesisId') synthesisId: string,
+    @Body() dto: UpdateKnowledgeGapDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.synthesis.updateGapWorkflow(synthesisId, user.organizationId, canSeePrivateDocuments(user), dto);
+  }
+
+  @UseGuards(RolesGuard, ScopesGuard)
+  @Roles('owner')
+  @Scopes('gaps:read')
+  @Get('gaps/:synthesisId/recommended-documents')
+  async gapRecommendedDocuments(@Param('synthesisId') synthesisId: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.synthesis.recommendedDocuments(synthesisId, user.organizationId, canSeePrivateDocuments(user));
   }
 }

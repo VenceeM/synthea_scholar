@@ -11,5 +11,6 @@ import { SynthesisResultController } from './synthesis-result.controller';
   imports: [LlmModule, PromptModule, EmbeddingModule],
   controllers: [SynthesisController, SynthesisResultController],
   providers: [RetrievalService, SynthesisService],
+  exports: [SynthesisService],
 })
 export class SynthesisModule {}

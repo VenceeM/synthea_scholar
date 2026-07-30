@@ -36,4 +36,10 @@ export class CreateDocumentDto {
   @Transform(({ value }) => toBoolean(value))
   @IsBoolean()
   isPrivate?: boolean;
+
+  // Free text, same convention as User.department/team -- applies uniformly to the batch.
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  collection?: string;
 }

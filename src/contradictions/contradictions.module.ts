@@ -5,5 +5,6 @@ import { ContradictionsService } from './contradictions.service';
 @Module({
   controllers: [ContradictionsController],
   providers: [ContradictionsService],
+  exports: [ContradictionsService],
 })
 export class ContradictionsModule {}

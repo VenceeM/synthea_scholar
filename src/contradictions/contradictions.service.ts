@@ -1,7 +1,9 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import type { Contradiction } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TENANT_PRISMA } from '../prisma/prisma.module';
 import type { TenantPrismaClient } from '../prisma/prisma.module';
+import { orgScopedId } from '../prisma/org-scope.util';
 
 interface ClaimSummary {
   id: string;
@@ -27,10 +29,13 @@ export interface ContradictionSummary {
   id: string;
   status: string;
   explanation: string | null;
+  severity: string | null;
+  assignedOwner: string | null;
   concept: { id: string; name: string } | null;
   claimA: ClaimSummary | null;
   claimB: ClaimSummary | null;
   createdAt: Date;
+  updatedAt: Date;
 }
 
 @Injectable()
@@ -40,12 +45,57 @@ export class ContradictionsService {
     @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
   ) {}
 
-  async list(status: string, organizationId: string, canSeePrivate: boolean): Promise<ContradictionSummary[]> {
+  async list(
+    status: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+    filters: { severity?: string; assignedOwner?: string } = {},
+  ): Promise<ContradictionSummary[]> {
     const rows = await this.tenantPrisma.contradiction.findMany({
-      where: { status, organizationId },
+      where: { status, organizationId, ...(filters.severity && { severity: filters.severity }), ...(filters.assignedOwner && { assignedOwner: filters.assignedOwner }) },
       orderBy: { createdAt: 'desc' },
     });
+    return this.rowsToSummaries(rows, organizationId, canSeePrivate);
+  }
 
+  /** Triage workflow -- the row always already exists (created once at detection time), so a plain update suffices, no upsert needed. */
+  async updateWorkflow(
+    id: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+    updates: { status?: string; severity?: string; assignedOwner?: string },
+  ): Promise<ContradictionSummary> {
+    const existing = await this.tenantPrisma.contradiction.findUnique({ where: orgScopedId(id, organizationId) });
+    if (!existing) throw new NotFoundException('Contradiction not found');
+
+    const row = await this.tenantPrisma.contradiction.update({
+      where: orgScopedId(id, organizationId),
+      data: {
+        ...(updates.status && { status: updates.status }),
+        ...(updates.severity !== undefined && { severity: updates.severity }),
+        ...(updates.assignedOwner !== undefined && { assignedOwner: updates.assignedOwner }),
+      },
+    });
+
+    const [summary] = await this.rowsToSummaries([row], organizationId, canSeePrivate);
+    return summary;
+  }
+
+  /** Audit Center drill-down: re-fetches specific contradictions live by id, org-scoped. */
+  async listByIds(ids: string[], organizationId: string, canSeePrivate: boolean): Promise<ContradictionSummary[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.tenantPrisma.contradiction.findMany({
+      where: { id: { in: ids }, organizationId },
+      orderBy: { createdAt: 'desc' },
+    });
+    return this.rowsToSummaries(rows, organizationId, canSeePrivate);
+  }
+
+  private async rowsToSummaries(
+    rows: Contradiction[],
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<ContradictionSummary[]> {
     const withClaims = await Promise.all(
       rows.map(async (row) => {
         const [concept, claimA, claimB] = await Promise.all([
@@ -72,10 +122,13 @@ export class ContradictionsService {
       id: row.id,
       status: row.status,
       explanation: row.explanation,
+      severity: row.severity,
+      assignedOwner: row.assignedOwner,
       concept: concept ? { id: concept.id, name: concept.name } : null,
       claimA: claimA ? stripPrivacy(claimA) : null,
       claimB: claimB ? stripPrivacy(claimB) : null,
       createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
     }));
   }
 

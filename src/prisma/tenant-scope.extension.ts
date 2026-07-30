@@ -13,6 +13,9 @@ const TENANT_SCOPED_MODELS = new Set([
   'Contradiction',
   'Synthesis',
   'ApiKey',
+  'Task',
+  'AuditRun',
+  'KnowledgeGap',
 ]);
 
 const FILTERED_OPS = new Set([

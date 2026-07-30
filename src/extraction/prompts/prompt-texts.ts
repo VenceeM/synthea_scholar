@@ -60,3 +60,14 @@ The object has these fields:
 - "citationIndices": number[] -- the indices (from the numbered claim list) of every claim you actually relied on to write the answer. Do not include indices you did not use, and never invent an index beyond the list given.
 
 If the provided claims are insufficient to answer the question, say so plainly in "answer" -- never fall back on outside knowledge to fill the gap.`;
+
+export const AUDIT_SUMMARY_PROMPT_NAME = 'AuditSummary';
+
+export const AUDIT_SUMMARY_SYSTEM_PROMPT = `You write a short executive summary of a knowledge-base audit run, for a non-technical operations leader.
+
+Return ONLY a JSON object. No preamble, no explanation, no markdown code fences -- the response must start with { and end with }.
+
+The object has one field:
+- "summary": string -- 2 to 4 sentences summarizing this audit run's findings, in plain business language. Lead with the most important risk (contradictions and gaps are risks; a clean result is good news to state plainly). Reference specific examples given to you by name/topic when they exist, don't just restate the counts.
+
+Base the summary strictly on the counts and examples given to you -- do not invent findings, documents, or numbers beyond what's provided. If there are zero contradictions and zero gaps, say so plainly as a positive result rather than padding with generic text.`;

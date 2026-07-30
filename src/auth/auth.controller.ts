@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -8,6 +8,7 @@ import { RefreshDto } from './dto/refresh.dto';
 import { LogoutDto } from './dto/logout.dto';
 import { CreateMemberDto } from './dto/create-member.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
@@ -85,12 +86,20 @@ export class AuthController {
     await this.authService.changePassword(user.userId, dto.currentPassword, dto.newPassword);
   }
 
+  // Self-service -- any authenticated role can set their own department/team, since
+  // Reports' filters need this even for the owner (who is typically the only user that
+  // can run audits in the first place).
+  @Patch('me')
+  async updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateProfileDto) {
+    return this.authService.updateProfile(user.userId, dto);
+  }
+
   @UseGuards(RolesGuard)
   @Roles('owner')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('members')
   async createMember(@Body() dto: CreateMemberDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.authService.createMember(dto.email, user.organizationId);
+    return this.authService.createMember(dto.email, user.organizationId, { department: dto.department, team: dto.team });
   }
 
   @UseGuards(RolesGuard)

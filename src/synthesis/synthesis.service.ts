@@ -37,6 +37,18 @@ export interface SynthesisResponse {
   askedBy?: string;
 }
 
+export interface GapEntryResponse extends SynthesisResponse {
+  status: string;
+  severity: string | null;
+  assignedOwner: string | null;
+}
+
+export interface RecommendedDocument {
+  id: string;
+  title: string;
+  distance: number;
+}
+
 const HISTORY_LIMIT = 50;
 
 const NO_INFO_ANSWER =
@@ -76,6 +88,10 @@ export class SynthesisService {
           citedClaims: [],
         },
       });
+      // Always non-empty on this path (NO_INFO_GAPS_NOTE), so always create the workflow row.
+      await this.tenantPrisma.knowledgeGap.create({
+        data: { organizationId, synthesisId: synthesis.id, status: 'missing' },
+      });
       return this.toResponse(
         synthesis.id,
         question,
@@ -105,6 +121,12 @@ export class SynthesisService {
         citedClaims: citedClaims.map((c) => c.id),
       },
     });
+
+    if (gapsColumn.gaps) {
+      await this.tenantPrisma.knowledgeGap.create({
+        data: { organizationId, synthesisId: synthesis.id, status: 'missing' },
+      });
+    }
 
     return this.toResponse(
       synthesis.id,
@@ -163,6 +185,101 @@ export class SynthesisService {
       include: { user: { select: { email: true } } },
     });
     return this.rowsToResponses(rows, canSeePrivate);
+  }
+
+  /** Audit Center drill-down: re-fetches specific gap-flagged syntheses live by id, org-scoped. */
+  async listByIds(ids: string[], organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.tenantPrisma.synthesis.findMany({
+      where: { id: { in: ids }, organizationId },
+      orderBy: { createdAt: 'desc' },
+      include: { user: { select: { email: true } } },
+    });
+    return this.rowsToResponses(rows, canSeePrivate);
+  }
+
+  /**
+   * Owner-only register of past queries where Phase 6's lightweight gap heuristic actually
+   * flagged something (non-empty `gaps.gaps`) -- distinct from listAllHistory, which returns
+   * everything unpaginated/uncapped-at-50. Doesn't re-run gap detection, just surfaces what's
+   * already recorded.
+   */
+  async listGapRegister(
+    organizationId: string,
+    canSeePrivate: boolean,
+    page: number,
+    pageSize: number,
+    filters: { status?: string; severity?: string; assignedOwner?: string } = {},
+  ): Promise<{ items: GapEntryResponse[]; total: number; page: number; pageSize: number }> {
+    const { status, severity, assignedOwner } = filters;
+    const where: Prisma.SynthesisWhereInput = {
+      organizationId,
+      gaps: { path: ['gaps'], not: '' },
+      // Safe as a plain relation filter (not "is nullable, might not exist") -- every
+      // gap-flagged Synthesis row is guaranteed a KnowledgeGap row, see the migration backfill.
+      ...((status || severity || assignedOwner) && {
+        knowledgeGap: { is: { ...(status && { status }), ...(severity && { severity }), ...(assignedOwner && { assignedOwner }) } },
+      }),
+    };
+    const [rows, total] = await Promise.all([
+      this.tenantPrisma.synthesis.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: { user: { select: { email: true } }, knowledgeGap: true },
+      }),
+      this.tenantPrisma.synthesis.count({ where }),
+    ]);
+    const responses = await this.rowsToResponses(rows, canSeePrivate);
+    const items: GapEntryResponse[] = responses.map((r, i) => ({
+      ...r,
+      status: rows[i].knowledgeGap?.status ?? 'missing',
+      severity: rows[i].knowledgeGap?.severity ?? null,
+      assignedOwner: rows[i].knowledgeGap?.assignedOwner ?? null,
+    }));
+    return { items, total, page, pageSize };
+  }
+
+  /** Upserts triage workflow state for a gap -- safe even if the KnowledgeGap row somehow doesn't exist yet. */
+  async updateGapWorkflow(
+    synthesisId: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+    updates: { status?: string; severity?: string; assignedOwner?: string },
+  ): Promise<GapEntryResponse> {
+    const synthesis = await this.tenantPrisma.synthesis.findUnique({ where: orgScopedId(synthesisId, organizationId) });
+    if (!synthesis) throw new NotFoundException('Gap not found');
+
+    // upsert isn't covered by the tenant-scope extension's where-clause guard (only the
+    // FILTERED_OPS list is checked, and upsert isn't in it) -- safe here by construction
+    // since synthesisId is already verified above to belong to this org.
+    await this.tenantPrisma.knowledgeGap.upsert({
+      where: { synthesisId },
+      create: {
+        organizationId,
+        synthesisId,
+        status: updates.status ?? 'missing',
+        severity: updates.severity,
+        assignedOwner: updates.assignedOwner,
+      },
+      update: {
+        ...(updates.status && { status: updates.status }),
+        ...(updates.severity !== undefined && { severity: updates.severity }),
+        ...(updates.assignedOwner !== undefined && { assignedOwner: updates.assignedOwner }),
+      },
+    });
+
+    const knowledgeGap = await this.tenantPrisma.knowledgeGap.findUniqueOrThrow({ where: { synthesisId, organizationId } });
+    const [response] = await this.rowsToResponses([synthesis], canSeePrivate);
+    return { ...response, status: knowledgeGap.status, severity: knowledgeGap.severity, assignedOwner: knowledgeGap.assignedOwner };
+  }
+
+  /** Knowledge Gaps "Recommended Documents": closest documents by embedding distance, computed on demand. */
+  async recommendedDocuments(synthesisId: string, organizationId: string, canSeePrivate: boolean): Promise<RecommendedDocument[]> {
+    const synthesis = await this.tenantPrisma.synthesis.findUnique({ where: orgScopedId(synthesisId, organizationId) });
+    if (!synthesis) throw new NotFoundException('Gap not found');
+    return this.retrieval.suggestDocuments(synthesis.question, organizationId, canSeePrivate, 5);
   }
 
   // Shared by both listing methods -- batches the citation lookup across all rows in one

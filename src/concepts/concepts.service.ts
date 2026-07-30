@@ -18,6 +18,11 @@ export interface ConceptGraph {
   edges: { id: string; fromId: string; toId: string; label: string; sourceClaims: string[] }[];
 }
 
+export interface ConceptImpact {
+  documentCount: number;
+  documents: { id: string; title: string }[];
+}
+
 // A concept must have at least one claim sourced from a non-private document to be
 // visible at all when the caller can't see private documents -- a concept that exists
 // purely because of a private document must not be listed or reachable by id.
@@ -146,5 +151,35 @@ export class ConceptsService {
       nodes: concepts.map((c) => ({ id: c.id, name: c.name, aliases: c.aliases })),
       edges: finalRelationships,
     };
+  }
+
+  /**
+   * Impact Analysis: distinct documents that source at least one claim resolving to this
+   * concept -- direct impact only, not a transitive/cascading walk through related concepts
+   * (same "direct, not fabricated" convention as Audit Center's scope filtering).
+   */
+  async getImpact(conceptId: string, organizationId: string, canSeePrivate: boolean): Promise<ConceptImpact> {
+    // Same 404-a-private-only-concept-like-wrong-org convention as getGraph.
+    const concept = canSeePrivate
+      ? await this.tenantPrisma.concept.findUnique({ where: orgScopedId(conceptId, organizationId) })
+      : await this.tenantPrisma.concept.findFirst({ where: { id: conceptId, organizationId, ...NON_PRIVATE_CLAIM_FILTER } });
+    if (!concept) throw new NotFoundException('Concept not found');
+
+    const conceptClaims = await this.tenantPrisma.conceptClaim.findMany({
+      where: { conceptId },
+      select: {
+        claim: { select: { chunk: { select: { documentId: true, document: { select: { title: true, isPrivate: true } } } } } },
+      },
+    });
+
+    const documentsById = new Map<string, { id: string; title: string }>();
+    for (const cc of conceptClaims) {
+      const { documentId, document } = cc.claim.chunk;
+      if (!canSeePrivate && document.isPrivate) continue;
+      if (!documentsById.has(documentId)) documentsById.set(documentId, { id: documentId, title: document.title });
+    }
+
+    const documents = [...documentsById.values()];
+    return { documentCount: documents.length, documents };
   }
 }

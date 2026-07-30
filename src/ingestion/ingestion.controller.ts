@@ -12,6 +12,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Res,
   StreamableFile,
   UploadedFiles,
@@ -30,6 +31,9 @@ import type { TenantPrismaClient } from '../prisma/prisma.module';
 import { orgScopedId } from '../prisma/org-scope.util';
 import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentVisibilityDto } from './dto/update-document-visibility.dto';
+import { UpdateDocumentCollectionDto } from './dto/update-document-collection.dto';
+import { ListDocumentsQueryDto } from './dto/list-documents-query.dto';
+import { toDisplayStatus, rawStatusesForDisplay } from './document-status.util';
 import { DocumentUploadValidationPipe } from '../common/file-upload/document-upload-validation.pipe';
 import { MAX_ITEMS_PER_BATCH, MAX_UPLOAD_SIZE_BYTES } from '../common/file-upload/file-upload.constants';
 import { sanitizeFilename } from '../common/file-upload/sanitize-filename';
@@ -68,6 +72,7 @@ interface NewDocumentInput {
   filePath: string | null;
   sourceUrl: string | null;
   isPrivate: boolean;
+  collection: string | null;
 }
 
 interface CreatedDocumentSummary {
@@ -139,8 +144,10 @@ export class IngestionController {
             filePath,
             sourceUrl: null,
             isPrivate: dto.isPrivate ?? false,
+            collection: dto.collection ?? null,
           },
           user.organizationId,
+          user.userId,
         );
         created.push({ source: file.originalname, ...summary });
       } catch (err) {
@@ -157,8 +164,10 @@ export class IngestionController {
             filePath: null,
             sourceUrl: url,
             isPrivate: dto.isPrivate ?? false,
+            collection: dto.collection ?? null,
           },
           user.organizationId,
+          user.userId,
         );
         created.push({ source: url, ...summary });
       } catch (err) {
@@ -169,7 +178,11 @@ export class IngestionController {
     return { created, failed };
   }
 
-  private async createDocumentAndEnqueue(input: NewDocumentInput, organizationId: string): Promise<CreatedDocumentSummary> {
+  private async createDocumentAndEnqueue(
+    input: NewDocumentInput,
+    organizationId: string,
+    uploadedByUserId: string,
+  ): Promise<CreatedDocumentSummary> {
     const document = await this.tenantPrisma.document.create({
       data: {
         organizationId,
@@ -178,12 +191,20 @@ export class IngestionController {
         filePath: input.filePath,
         sourceUrl: input.sourceUrl,
         isPrivate: input.isPrivate,
+        collection: input.collection,
+        uploadedByUserId,
         status: 'pending',
       },
     });
 
-    const task = await this.prisma.task.create({
-      data: { type: 'IngestDocument', status: 'running', input: { documentId: document.id } },
+    const task = await this.tenantPrisma.task.create({
+      data: {
+        type: 'IngestDocument',
+        status: 'running',
+        input: { documentId: document.id },
+        documentId: document.id,
+        organizationId,
+      },
     });
     const execution = await this.prisma.execution.create({ data: { taskId: task.id } });
 
@@ -199,12 +220,34 @@ export class IngestionController {
 
   @Get()
   @Scopes('documents:read')
-  async findAll(@CurrentUser() user: AuthenticatedUser) {
-    return this.tenantPrisma.document.findMany({
-      where: { organizationId: user.organizationId },
+  async findAll(@Query() query: ListDocumentsQueryDto, @CurrentUser() user: AuthenticatedUser) {
+    const rows = await this.tenantPrisma.document.findMany({
+      where: {
+        organizationId: user.organizationId,
+        ...(query.status && { status: { in: rawStatusesForDisplay(query.status) } }),
+        ...(query.collection && { collection: query.collection }),
+      },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, title: true, sourceType: true, sourceUrl: true, status: true, isPrivate: true, createdAt: true },
+      select: {
+        id: true,
+        title: true,
+        sourceType: true,
+        sourceUrl: true,
+        status: true,
+        isPrivate: true,
+        collection: true,
+        version: true,
+        createdAt: true,
+        updatedAt: true,
+        uploadedBy: { select: { email: true } },
+      },
     });
+
+    return rows.map(({ uploadedBy, ...row }) => ({
+      ...row,
+      displayStatus: toDisplayStatus(row.status),
+      uploadedByEmail: uploadedBy?.email ?? null,
+    }));
   }
 
   @Patch(':id/visibility')
@@ -222,6 +265,23 @@ export class IngestionController {
       data: { isPrivate: dto.isPrivate },
     });
     return { id: document.id, isPrivate: document.isPrivate };
+  }
+
+  @Patch(':id/collection')
+  @Scopes('documents:write')
+  async setCollection(
+    @Param('id') id: string,
+    @Body() dto: UpdateDocumentCollectionDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const existing = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
+    if (!existing) throw new NotFoundException('Document not found');
+
+    const document = await this.tenantPrisma.document.update({
+      where: orgScopedId(id, user.organizationId),
+      data: { collection: dto.collection },
+    });
+    return { id: document.id, collection: document.collection };
   }
 
   @Get(':id')

@@ -9,6 +9,9 @@ import { IngestionModule } from './ingestion/ingestion.module';
 import { SynthesisModule } from './synthesis/synthesis.module';
 import { ConceptsModule } from './concepts/concepts.module';
 import { ContradictionsModule } from './contradictions/contradictions.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { AuditModule } from './audit/audit.module';
+import { AuditRunsModule } from './audit-runs/audit-runs.module';
 
 @Module({
   imports: [
@@ -21,6 +24,9 @@ import { ContradictionsModule } from './contradictions/contradictions.module';
     SynthesisModule,
     ConceptsModule,
     ContradictionsModule,
+    DashboardModule,
+    AuditModule,
+    AuditRunsModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })

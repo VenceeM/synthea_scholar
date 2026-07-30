@@ -32,4 +32,9 @@ export class ConceptsController {
   async graph(@Param('id') id: string, @Query() query: ConceptGraphQueryDto, @CurrentUser() user: AuthenticatedUser) {
     return this.concepts.getGraph(id, query.hops ?? 1, user.organizationId, canSeePrivateDocuments(user));
   }
+
+  @Get(':id/impact')
+  async impact(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.concepts.getImpact(id, user.organizationId, canSeePrivateDocuments(user));
+  }
 }
