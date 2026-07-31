@@ -120,7 +120,10 @@ export class RetrievalService {
     const contradictionRows =
       conceptIds.length > 0
         ? await this.tenantPrisma.contradiction.findMany({
-            where: { conceptId: { in: conceptIds }, status: 'open', organizationId },
+            // 'under_review' is still an active, unresolved conflict (usually the very next
+            // state after detection, once an owner starts triaging it) -- only 'resolved'/
+            // 'ignored' are settled and should stop surfacing here.
+            where: { conceptId: { in: conceptIds }, status: { notIn: ['resolved', 'ignored'] }, organizationId },
           })
         : [];
     const contradictions = await this.hydrateContradictions(contradictionRows, organizationId, canSeePrivate);
@@ -148,7 +151,7 @@ export class RetrievalService {
   ): Promise<RetrievedContradiction[]> {
     if (ids.length === 0) return [];
     const rows = await this.tenantPrisma.contradiction.findMany({
-      where: { id: { in: ids }, status: 'open', organizationId },
+      where: { id: { in: ids }, status: { notIn: ['resolved', 'ignored'] }, organizationId },
     });
     return this.hydrateContradictions(rows, organizationId, canSeePrivate);
   }
