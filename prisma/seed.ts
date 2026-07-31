@@ -166,6 +166,7 @@ async function seedOrg(org: SeedOrg): Promise<void> {
       passwordHash: await bcrypt.hash(ownerPassword, 10),
       role: 'owner',
       organizationId: organization.id,
+      isPrimaryOwner: true,
     },
   });
   console.log(`Seeded owner user: ${owner.email} (id: ${owner.id})`);

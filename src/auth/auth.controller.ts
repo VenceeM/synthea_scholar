@@ -128,7 +128,21 @@ export class AuthController {
   @Roles('owner')
   @Patch('members/:id/demote')
   async demoteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.authService.demoteMember(id, user.organizationId);
+    return this.authService.demoteMember(id, user.organizationId, user.userId);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Patch('members/:id/deactivate')
+  async deactivateMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.deactivateMember(id, user.organizationId);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Patch('members/:id/reactivate')
+  async reactivateMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.reactivateMember(id, user.organizationId);
   }
 
   // Org-owned API keys for programmatic/automation callers (e.g. an external client's own

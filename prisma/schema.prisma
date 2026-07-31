@@ -186,6 +186,8 @@ model User {
   auditRuns      AuditRun[]
   uploadedDocuments Document[]
   createdAt      DateTime       @default(now())
+  disabledAt     DateTime? // set by an owner deactivating a member; null means active. Blocks login only -- see auth.service.ts
+  isPrimaryOwner Boolean        @default(false) // the org's original/founding owner -- other owners can demote each other but never this one. Set only at org creation (seed.ts), never by promote/demote.
 
   @@index([organizationId])
 }

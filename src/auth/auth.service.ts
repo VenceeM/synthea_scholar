@@ -1,4 +1,11 @@
-import { ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -30,6 +37,8 @@ export interface MemberSummary {
   department: string | null;
   team: string | null;
   createdAt: Date;
+  disabledAt: Date | null;
+  isPrimaryOwner: boolean;
 }
 
 export interface CreatedMember extends MemberSummary {
@@ -71,6 +80,9 @@ export class AuthService {
     if (!user) return null;
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) return null;
+    // Deliberately generic (same as a wrong password) rather than a distinct error --
+    // don't tell an unauthenticated caller whether an email belongs to a disabled account.
+    if (user.disabledAt) return null;
     return {
       id: user.id,
       email: user.email,
@@ -205,6 +217,8 @@ export class AuthService {
         department: user.department,
         team: user.team,
         createdAt: user.createdAt,
+        disabledAt: user.disabledAt,
+        isPrimaryOwner: user.isPrimaryOwner,
         temporaryPassword,
       };
     } catch (err) {
@@ -242,7 +256,16 @@ export class AuthService {
   async listMembers(organizationId: string): Promise<MemberSummary[]> {
     return this.prisma.user.findMany({
       where: { organizationId },
-      select: { id: true, email: true, role: true, department: true, team: true, createdAt: true },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        department: true,
+        team: true,
+        createdAt: true,
+        disabledAt: true,
+        isPrimaryOwner: true,
+      },
       orderBy: [{ role: 'asc' }, { createdAt: 'desc' }],
     });
   }
@@ -276,16 +299,32 @@ export class AuthService {
       department: updated.department,
       team: updated.team,
       createdAt: updated.createdAt,
+      disabledAt: updated.disabledAt,
+      isPrimaryOwner: updated.isPrimaryOwner,
     };
   }
 
-  // Demotion complement to promoteMember. Blocks demoting an org's last remaining owner --
-  // there's no public /auth/register, so a zero-owner org would have no one left who can
-  // manage members/API keys/audits. Self-demotion is allowed as long as another owner
-  // remains. Same refresh-token revocation convention as promoteMember/changePassword.
-  async demoteMember(id: string, organizationId: string): Promise<MemberSummary> {
+  // Demotion complement to promoteMember. Blocks self-demotion outright -- an owner stepping
+  // down should hand off to another owner first, not lose access mid-action. Also blocks
+  // anyone (including other owners) from demoting the org's isPrimaryOwner -- the
+  // originally-seeded owner, set only at org creation (seed.ts) and never reassigned by
+  // promote/demote -- so a promoted member can't remove the org's founding owner. As a
+  // defense-in-depth backstop, also blocks demoting an org's last remaining owner (relevant
+  // if a caller's access token still claims 'owner' from before they themselves were demoted
+  // by someone else within the last 15 minutes; there's no public /auth/register, so a
+  // zero-owner org would have no one left who can manage members/API keys/audits). Same
+  // refresh-token revocation convention as promoteMember/changePassword.
+  async demoteMember(id: string, organizationId: string, currentUserId: string): Promise<MemberSummary> {
+    if (id === currentUserId) {
+      throw new ForbiddenException('You cannot remove your own owner permissions');
+    }
+
     const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
     if (!user || user.role !== 'owner') throw new NotFoundException('Owner not found');
+
+    if (user.isPrimaryOwner) {
+      throw new ForbiddenException("The organization's original owner cannot be removed");
+    }
 
     const ownerCount = await this.prisma.user.count({ where: { organizationId, role: 'owner' } });
     if (ownerCount <= 1) {
@@ -304,6 +343,52 @@ export class AuthService {
       department: updated.department,
       team: updated.team,
       createdAt: updated.createdAt,
+      disabledAt: updated.disabledAt,
+      isPrimaryOwner: updated.isPrimaryOwner,
+    };
+  }
+
+  // Soft-disable, as an alternative to deleteMember's hard delete -- blocks login
+  // (validateUser) without losing the account's history/associations. Only for members, same
+  // as delete/promote -- deactivating an owner isn't supported here (demote them first).
+  // Revokes existing refresh tokens so it takes effect before their next request that needs
+  // one, same convention as promote/demote/changePassword.
+  async deactivateMember(id: string, organizationId: string): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
+    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id }, data: { disabledAt: new Date() } }),
+      this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+    ]);
+
+    return {
+      id: updated.id,
+      email: updated.email,
+      role: updated.role,
+      department: updated.department,
+      team: updated.team,
+      createdAt: updated.createdAt,
+      disabledAt: updated.disabledAt,
+      isPrimaryOwner: updated.isPrimaryOwner,
+    };
+  }
+
+  async reactivateMember(id: string, organizationId: string): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
+    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+
+    const updated = await this.prisma.user.update({ where: { id }, data: { disabledAt: null } });
+
+    return {
+      id: updated.id,
+      email: updated.email,
+      role: updated.role,
+      department: updated.department,
+      team: updated.team,
+      createdAt: updated.createdAt,
+      disabledAt: updated.disabledAt,
+      isPrimaryOwner: updated.isPrimaryOwner,
     };
   }
 
