@@ -50,11 +50,19 @@ export interface ContradictionSummary {
 
 // Deliberately templated, not LLM-generated -- procedural triage guidance that never asserts
 // which claim is correct, same reasoning as SynthesisService's /query recommendation.
-function buildRecommendedAction(conceptName: string, claimA: ClaimSummary | null, claimB: ClaimSummary | null): string[] {
+//
+// Uses claimA's own `subject` rather than the resolved concept's name: concept resolution can
+// over-merge (an unrelated claim landing on a stale, differently-named concept) or under-merge
+// (leaving the "real" name on a sibling concept), and either way the concept name can read as
+// nonsensical here (e.g. "Determine the current approved value for the IT Helpdesk" for a data
+// retention conflict). The claim's subject is extracted fresh from this exact pair, not
+// aggregated across the concept's whole history, so it's a more reliable descriptor of what the
+// two claims are actually about.
+function buildRecommendedAction(claimA: ClaimSummary | null, claimB: ClaimSummary | null): string[] {
   if (!claimA || !claimB) return [];
   return [
     `Review "${claimA.documentTitle}" and "${claimB.documentTitle}".`,
-    `Determine the current approved value for ${conceptName}.`,
+    `Determine the current approved value for ${claimA.subject}.`,
     'Retire or update whichever document is outdated.',
   ];
 }
@@ -182,7 +190,7 @@ export class ContradictionsService {
         explanation: row.explanation,
         businessImpact: row.businessImpact,
         suggestedSeverity: row.suggestedSeverity,
-        recommendedAction: buildRecommendedAction(concept?.name ?? 'this topic', strippedClaimA, strippedClaimB),
+        recommendedAction: buildRecommendedAction(strippedClaimA, strippedClaimB),
         severity: row.severity,
         assignedOwner: row.assignedOwner,
         assignedUser: row.assignedUserId ? (assignedUserById.get(row.assignedUserId) ?? null) : null,
