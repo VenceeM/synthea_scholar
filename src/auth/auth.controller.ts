@@ -9,6 +9,7 @@ import { LogoutDto } from './dto/logout.dto';
 import { CreateMemberDto } from './dto/create-member.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
+import { UpdateOrgListsDto } from './dto/update-org-lists.dto';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
@@ -91,7 +92,23 @@ export class AuthController {
   // can run audits in the first place).
   @Patch('me')
   async updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateProfileDto) {
-    return this.authService.updateProfile(user.userId, dto);
+    return this.authService.updateProfile(user.userId, user.organizationId, dto);
+  }
+
+  // Readable by any authenticated org member -- everyone needs this to populate their own
+  // profile dropdown, not just owners. See PATCH below for who can change it.
+  @Get('organization/departments-teams')
+  async getDepartmentsTeams(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.getDepartmentsTeams(user.organizationId);
+  }
+
+  // @Roles('owner') is a first-pass filter to keep members out entirely; the stricter
+  // primary-owner-only check happens inside the service (same layering as demoteMember).
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Patch('organization/departments-teams')
+  async updateDepartmentsTeams(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateOrgListsDto) {
+    return this.authService.updateDepartmentsTeams(user.organizationId, user.userId, dto);
   }
 
   @UseGuards(RolesGuard)

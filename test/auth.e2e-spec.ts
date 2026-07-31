@@ -298,6 +298,7 @@ describe('Auth (e2e)', () => {
         organizationId: promotedOwner.organizationId,
         department: promotedOwner.department,
         team: promotedOwner.team,
+        isPrimaryOwner: promotedOwner.isPrimaryOwner,
       });
 
       const primaryOwner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
@@ -335,6 +336,7 @@ describe('Auth (e2e)', () => {
         organizationId: owner.organizationId,
         department: owner.department,
         team: owner.team,
+        isPrimaryOwner: owner.isPrimaryOwner,
       });
       ownerAccessToken = ownerTokens.accessToken;
 
@@ -364,6 +366,7 @@ describe('Auth (e2e)', () => {
         organizationId: member.organizationId,
         department: member.department,
         team: member.team,
+        isPrimaryOwner: member.isPrimaryOwner,
       });
 
       const deactivateAttempt = await request(app.getHttpServer())
@@ -389,6 +392,7 @@ describe('Auth (e2e)', () => {
         organizationId: member.organizationId,
         department: member.department,
         team: member.team,
+        isPrimaryOwner: member.isPrimaryOwner,
       });
 
       const deactivated = await request(app.getHttpServer())

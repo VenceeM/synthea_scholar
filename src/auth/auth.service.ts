@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
@@ -28,6 +29,7 @@ export interface SanitizedUser {
   organizationId: string;
   department: string | null;
   team: string | null;
+  isPrimaryOwner: boolean;
 }
 
 export interface MemberSummary {
@@ -90,6 +92,7 @@ export class AuthService {
       organizationId: user.organizationId,
       department: user.department,
       team: user.team,
+      isPrimaryOwner: user.isPrimaryOwner,
     };
   }
 
@@ -149,6 +152,7 @@ export class AuthService {
       organizationId: user.organizationId,
       department: user.department,
       team: user.team,
+      isPrimaryOwner: user.isPrimaryOwner,
     });
   }
 
@@ -174,10 +178,16 @@ export class AuthService {
       organizationId: user.organizationId,
       department: user.department,
       team: user.team,
+      isPrimaryOwner: user.isPrimaryOwner,
     };
   }
 
-  async updateProfile(userId: string, updates: { department?: string; team?: string }): Promise<SanitizedUser> {
+  async updateProfile(
+    userId: string,
+    organizationId: string,
+    updates: { department?: string; team?: string },
+  ): Promise<SanitizedUser> {
+    await this.assertValidDepartmentTeam(organizationId, updates.department, updates.team);
     const user = await this.prisma.user.update({
       where: { id: userId },
       data: { department: updates.department, team: updates.team },
@@ -189,6 +199,7 @@ export class AuthService {
       organizationId: user.organizationId,
       department: user.department,
       team: user.team,
+      isPrimaryOwner: user.isPrimaryOwner,
     };
   }
 
@@ -197,6 +208,7 @@ export class AuthService {
     organizationId: string,
     profile?: { department?: string; team?: string },
   ): Promise<CreatedMember> {
+    await this.assertValidDepartmentTeam(organizationId, profile?.department, profile?.team);
     const temporaryPassword = this.generateTemporaryPassword();
     try {
       const passwordHash = await bcrypt.hash(temporaryPassword, PASSWORD_HASH_ROUNDS);
@@ -390,6 +402,51 @@ export class AuthService {
       disabledAt: updated.disabledAt,
       isPrimaryOwner: updated.isPrimaryOwner,
     };
+  }
+
+  // Curated Department/Team dropdown lists -- see Organization.departments/teams. Readable by
+  // any authenticated org member (everyone needs it to populate their own profile dropdown),
+  // writable only by the org's primary owner.
+  async getDepartmentsTeams(organizationId: string): Promise<{ departments: string[]; teams: string[] }> {
+    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
+    return { departments: org.departments, teams: org.teams };
+  }
+
+  async updateDepartmentsTeams(
+    organizationId: string,
+    currentUserId: string,
+    updates: { departments?: string[]; teams?: string[] },
+  ): Promise<{ departments: string[]; teams: string[] }> {
+    const caller = await this.prisma.user.findUnique({ where: { id: currentUserId, organizationId } });
+    if (!caller?.isPrimaryOwner) {
+      throw new ForbiddenException("Only the organization's primary owner can manage the department/team list");
+    }
+
+    const org = await this.prisma.organization.update({
+      where: { id: organizationId },
+      data: {
+        ...(updates.departments && { departments: this.sanitizeList(updates.departments) }),
+        ...(updates.teams && { teams: this.sanitizeList(updates.teams) }),
+      },
+    });
+    return { departments: org.departments, teams: org.teams };
+  }
+
+  private sanitizeList(values: string[]): string[] {
+    return [...new Set(values.map((v) => v.trim()).filter(Boolean))];
+  }
+
+  // Enforced here too, not just in the frontend dropdown -- a value not in the org's curated
+  // list is rejected outright. Empty string still clears the field, same as before.
+  private async assertValidDepartmentTeam(organizationId: string, department?: string, team?: string): Promise<void> {
+    if (department === undefined && team === undefined) return;
+    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
+    if (department !== undefined && department !== '' && !org.departments.includes(department)) {
+      throw new BadRequestException(`"${department}" is not a configured department`);
+    }
+    if (team !== undefined && team !== '' && !org.teams.includes(team)) {
+      throw new BadRequestException(`"${team}" is not a configured team`);
+    }
   }
 
   // Org-owned (Phase 9): an external client integrating its own frontend authenticates as

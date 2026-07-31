@@ -169,6 +169,11 @@ model Organization {
   auditRuns      AuditRun[]
   knowledgeGaps  KnowledgeGap[]
   createdAt      DateTime        @default(now())
+  // Curated lists shown as dropdowns everywhere a department/team is picked (member profile,
+  // Add Member, Reports filters, Contradiction "Domain"). Editable only by the org's primary
+  // owner (see AuthService.updateDepartmentsTeams) -- everyone else just reads them.
+  departments    String[]        @default([])
+  teams          String[]        @default([])
 }
 
 model User {
