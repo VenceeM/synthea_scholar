@@ -1,11 +1,13 @@
 import { randomUUID } from 'crypto';
 import { createReadStream } from 'node:fs';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
+  Delete,
   Get,
   Inject,
   NotFoundException,
@@ -283,6 +285,52 @@ export class IngestionController {
       data: { collection: dto.collection },
     });
     return { id: document.id, collection: document.collection };
+  }
+
+  // Hard delete -- no soft-delete flag on Document, same convention as deleteMember.
+  // Cascades everything derived from this document's chunks (claims, this document's
+  // concept-claim links, and any contradiction resting on one of those claims) since
+  // Chunk/Claim/ConceptClaim have no onDelete: Cascade in the schema and would otherwise
+  // block the delete with a FK violation. Concept rows themselves are left alone even if
+  // they end up with zero remaining claims -- a shared concept may still be in use by
+  // other documents, and an empty leftover concept is harmless clutter, not a correctness
+  // issue (contradiction/synthesis lookups already tolerate a claim that's since vanished).
+  @Delete(':id')
+  @Scopes('documents:write')
+  async remove(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser): Promise<{ id: string }> {
+    const document = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
+    if (!document) throw new NotFoundException('Document not found');
+
+    // The background pipeline (ingestion.processor.ts) writes to this row at every stage --
+    // deleting out from under an in-flight job races it into a "record not found" failure
+    // rather than a clean cancellation. Only 'analyzed'/'failed' (document-status.util.ts's
+    // terminal states) are safe to delete; anything else means a job is still touching it.
+    if (document.status !== 'analyzed' && document.status !== 'failed') {
+      throw new ConflictException('Document is still being processed -- wait for it to finish before deleting it.');
+    }
+
+    const chunks = await this.prisma.chunk.findMany({ where: { documentId: id }, select: { id: true } });
+    const chunkIds = chunks.map((c) => c.id);
+    const claims = await this.prisma.claim.findMany({ where: { chunkId: { in: chunkIds } }, select: { id: true } });
+    const claimIds = claims.map((c) => c.id);
+
+    await this.prisma.$transaction([
+      this.prisma.contradiction.deleteMany({
+        where: { organizationId: user.organizationId, OR: [{ claimAId: { in: claimIds } }, { claimBId: { in: claimIds } }] },
+      }),
+      this.prisma.conceptClaim.deleteMany({ where: { claimId: { in: claimIds } } }),
+      this.prisma.claim.deleteMany({ where: { id: { in: claimIds } } }),
+      this.prisma.chunk.deleteMany({ where: { documentId: id } }),
+      this.prisma.document.delete({ where: orgScopedId(id, user.organizationId) }),
+    ]);
+
+    if (document.filePath) {
+      // Best-effort -- the file may already be missing (matches the same tolerance as
+      // downloadFile's "Source file is no longer available" check).
+      await unlink(document.filePath).catch(() => {});
+    }
+
+    return { id };
   }
 
   @Get(':id')
