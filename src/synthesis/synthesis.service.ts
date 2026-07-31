@@ -8,7 +8,7 @@ import { LlmService } from '../extraction/llm/llm.service';
 import { PromptService } from '../extraction/prompts/prompt.service';
 import { SYNTHESIZE_PROMPT_NAME, SYNTHESIZE_SYSTEM_PROMPT } from '../extraction/prompts/prompt-texts';
 import { stripCodeFences } from '../extraction/parsing.util';
-import { RetrievalService, RetrievalResult } from './retrieval.service';
+import { RetrievalService, RetrievalResult, RetrievedContradiction } from './retrieval.service';
 
 interface SynthesisLlmResponse {
   answer: string;
@@ -22,6 +22,19 @@ interface GapsColumn {
   agreement: string;
   disagreement: string;
   gaps: string;
+  /** Contradiction row ids relevant to this synthesis, captured at answer time. Re-hydrated
+   * live on every fetch (see RetrievalService.getContradictionsByIds) rather than storing the
+   * claim text/severity snapshot, so a later triage update is reflected immediately. Optional
+   * for backward compatibility with rows written before this field existed. */
+  contradictionIds?: string[];
+}
+
+export interface SynthesisContradictionDetail {
+  claimA: { text: string; documentId: string; documentTitle: string };
+  claimB: { text: string; documentId: string; documentTitle: string };
+  /** low | medium | high | critical, or null if an owner hasn't triaged it yet (Risks & Contradictions page). */
+  severity: string | null;
+  recommendation: string;
 }
 
 export interface SynthesisResponse {
@@ -32,6 +45,7 @@ export interface SynthesisResponse {
   disagreement: string;
   gaps: string;
   citations: { claimId: string; documentId: string; documentTitle: string }[];
+  contradictions: SynthesisContradictionDetail[];
   createdAt: Date;
   /** Only populated by the owner-only audit listing -- who asked this question. */
   askedBy?: string;
@@ -98,6 +112,7 @@ export class SynthesisService {
         NO_INFO_ANSWER,
         { agreement: '', disagreement: '', gaps: NO_INFO_GAPS_NOTE },
         [],
+        [],
         synthesis.createdAt,
       );
     }
@@ -108,8 +123,23 @@ export class SynthesisService {
     const citedClaims = parsed.citationIndices
       .filter((i) => Number.isInteger(i) && i >= 0 && i < retrieval.claims.length)
       .map((i) => retrieval.claims[i]);
+    const citedClaimIds = new Set(citedClaims.map((c) => c.id));
 
-    const gapsColumn: GapsColumn = { agreement: parsed.agreement, disagreement: parsed.disagreement, gaps: parsed.gaps };
+    // retrieval.contradictions covers every open contradiction touching any concept among
+    // the top-N retrieved chunks -- often much broader than this specific answer (e.g. a
+    // deployment-approval conflict when the question was about vacation days). Narrow to
+    // contradictions the answer actually engages with: at least one side was a claim the LLM
+    // cited in citationIndices.
+    const relevantContradictions = retrieval.contradictions.filter(
+      (c) => citedClaimIds.has(c.claimA.id) || citedClaimIds.has(c.claimB.id),
+    );
+
+    const gapsColumn: GapsColumn = {
+      agreement: parsed.agreement,
+      disagreement: parsed.disagreement,
+      gaps: parsed.gaps,
+      contradictionIds: relevantContradictions.map((c) => c.id),
+    };
 
     const synthesis = await this.tenantPrisma.synthesis.create({
       data: {
@@ -134,6 +164,8 @@ export class SynthesisService {
       parsed.answer,
       gapsColumn,
       citedClaims.map((c) => ({ claimId: c.id, documentId: c.documentId, documentTitle: c.documentTitle })),
+      // Already fully hydrated from the retrieve() call above -- no need to re-fetch by id.
+      relevantContradictions.map((c) => this.toContradictionDetail(c)),
       synthesis.createdAt,
     );
   }
@@ -155,6 +187,11 @@ export class SynthesisService {
     const visibleClaims = canSeePrivate ? claims : claims.filter((c) => !c.chunk.document.isPrivate);
 
     const gapsColumn = (synthesis.gaps as Partial<GapsColumn> | null) ?? {};
+    const contradictions = await this.retrieval.getContradictionsByIds(
+      gapsColumn.contradictionIds ?? [],
+      organizationId,
+      canSeePrivate,
+    );
 
     return this.toResponse(
       synthesis.id,
@@ -162,6 +199,7 @@ export class SynthesisService {
       synthesis.answer,
       { agreement: gapsColumn.agreement ?? '', disagreement: gapsColumn.disagreement ?? '', gaps: gapsColumn.gaps ?? '' },
       visibleClaims.map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title })),
+      contradictions.map((c) => this.toContradictionDetail(c)),
       synthesis.createdAt,
     );
   }
@@ -173,7 +211,7 @@ export class SynthesisService {
       orderBy: { createdAt: 'desc' },
       take: HISTORY_LIMIT,
     });
-    return this.rowsToResponses(rows, canSeePrivate);
+    return this.rowsToResponses(rows, organizationId, canSeePrivate);
   }
 
   /** Owner-only audit view: every user's history within the caller's own org, with who asked each one. */
@@ -184,7 +222,7 @@ export class SynthesisService {
       take: HISTORY_LIMIT,
       include: { user: { select: { email: true } } },
     });
-    return this.rowsToResponses(rows, canSeePrivate);
+    return this.rowsToResponses(rows, organizationId, canSeePrivate);
   }
 
   /** Audit Center drill-down: re-fetches specific gap-flagged syntheses live by id, org-scoped. */
@@ -195,7 +233,7 @@ export class SynthesisService {
       orderBy: { createdAt: 'desc' },
       include: { user: { select: { email: true } } },
     });
-    return this.rowsToResponses(rows, canSeePrivate);
+    return this.rowsToResponses(rows, organizationId, canSeePrivate);
   }
 
   /**
@@ -231,7 +269,7 @@ export class SynthesisService {
       }),
       this.tenantPrisma.synthesis.count({ where }),
     ]);
-    const responses = await this.rowsToResponses(rows, canSeePrivate);
+    const responses = await this.rowsToResponses(rows, organizationId, canSeePrivate);
     const items: GapEntryResponse[] = responses.map((r, i) => ({
       ...r,
       status: rows[i].knowledgeGap?.status ?? 'missing',
@@ -271,7 +309,7 @@ export class SynthesisService {
     });
 
     const knowledgeGap = await this.tenantPrisma.knowledgeGap.findUniqueOrThrow({ where: { synthesisId, organizationId } });
-    const [response] = await this.rowsToResponses([synthesis], canSeePrivate);
+    const [response] = await this.rowsToResponses([synthesis], organizationId, canSeePrivate);
     return { ...response, status: knowledgeGap.status, severity: knowledgeGap.severity, assignedOwner: knowledgeGap.assignedOwner };
   }
 
@@ -282,10 +320,11 @@ export class SynthesisService {
     return this.retrieval.suggestDocuments(synthesis.question, organizationId, canSeePrivate, 5);
   }
 
-  // Shared by both listing methods -- batches the citation lookup across all rows in one
-  // query instead of one claim.findMany() per row.
+  // Shared by both listing methods -- batches the citation and contradiction lookups across
+  // all rows in one query each, instead of one per row.
   private async rowsToResponses(
     rows: (Synthesis & { user?: { email: string } | null })[],
+    organizationId: string,
     canSeePrivate: boolean,
   ): Promise<SynthesisResponse[]> {
     const allClaimIds = [...new Set(rows.flatMap((r) => r.citedClaims))];
@@ -299,12 +338,22 @@ export class SynthesisService {
     const visibleClaims = canSeePrivate ? claims : claims.filter((c) => !c.chunk.document.isPrivate);
     const claimsById = new Map(visibleClaims.map((c) => [c.id, c]));
 
+    const allContradictionIds = [
+      ...new Set(rows.flatMap((r) => (r.gaps as Partial<GapsColumn> | null)?.contradictionIds ?? [])),
+    ];
+    const contradictions = await this.retrieval.getContradictionsByIds(allContradictionIds, organizationId, canSeePrivate);
+    const contradictionsById = new Map(contradictions.map((c) => [c.id, c]));
+
     return rows.map((synthesis) => {
       const gapsColumn = (synthesis.gaps as Partial<GapsColumn> | null) ?? {};
       const citations = synthesis.citedClaims
         .map((id) => claimsById.get(id))
         .filter((c): c is NonNullable<typeof c> => !!c)
         .map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title }));
+      const rowContradictions = (gapsColumn.contradictionIds ?? [])
+        .map((id) => contradictionsById.get(id))
+        .filter((c): c is NonNullable<typeof c> => !!c)
+        .map((c) => this.toContradictionDetail(c));
 
       const response = this.toResponse(
         synthesis.id,
@@ -312,6 +361,7 @@ export class SynthesisService {
         synthesis.answer,
         { agreement: gapsColumn.agreement ?? '', disagreement: gapsColumn.disagreement ?? '', gaps: gapsColumn.gaps ?? '' },
         citations,
+        rowContradictions,
         synthesis.createdAt,
       );
       return synthesis.user?.email ? { ...response, askedBy: synthesis.user.email } : response;
@@ -372,6 +422,7 @@ export class SynthesisService {
     answer: string,
     gapsColumn: GapsColumn,
     citations: { claimId: string; documentId: string; documentTitle: string }[],
+    contradictions: SynthesisContradictionDetail[],
     createdAt: Date,
   ): SynthesisResponse {
     return {
@@ -382,7 +433,20 @@ export class SynthesisService {
       disagreement: gapsColumn.disagreement,
       gaps: gapsColumn.gaps,
       citations,
+      contradictions,
       createdAt,
+    };
+  }
+
+  // Recommendation is templated, not LLM-generated -- purely points at the two source
+  // documents rather than asserting anything about which value is "correct" (the project's
+  // hard rule against a smarter contradiction-resolution reasoner applies here too).
+  private toContradictionDetail(c: RetrievedContradiction): SynthesisContradictionDetail {
+    return {
+      claimA: { text: c.claimA.text, documentId: c.claimA.documentId, documentTitle: c.claimA.documentTitle },
+      claimB: { text: c.claimB.text, documentId: c.claimB.documentId, documentTitle: c.claimB.documentTitle },
+      severity: c.severity,
+      recommendation: `Review "${c.claimA.documentTitle}" and "${c.claimB.documentTitle}" to determine the current approved policy.`,
     };
   }
 }

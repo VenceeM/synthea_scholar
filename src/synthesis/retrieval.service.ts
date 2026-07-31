@@ -22,11 +22,21 @@ export interface RetrievedRelationship {
   toName: string;
 }
 
+export interface RetrievedClaimRef {
+  id: string;
+  text: string;
+  documentId: string;
+  documentTitle: string;
+  isPrivate: boolean;
+}
+
 export interface RetrievedContradiction {
+  id: string;
   conceptName: string;
   explanation: string;
-  claimAId: string;
-  claimBId: string;
+  severity: string | null;
+  claimA: RetrievedClaimRef;
+  claimB: RetrievedClaimRef;
 }
 
 export interface RetrievalResult {
@@ -113,12 +123,7 @@ export class RetrievalService {
             where: { conceptId: { in: conceptIds }, status: 'open', organizationId },
           })
         : [];
-    const contradictions: RetrievedContradiction[] = contradictionRows.map((c) => ({
-      conceptName: concepts.find((x) => x.id === c.conceptId)?.name ?? 'unknown concept',
-      explanation: c.explanation ?? '',
-      claimAId: c.claimAId,
-      claimBId: c.claimBId,
-    }));
+    const contradictions = await this.hydrateContradictions(contradictionRows, organizationId, canSeePrivate);
 
     return {
       chunkCount: chunkIds.length,
@@ -127,6 +132,76 @@ export class RetrievalService {
       relationships,
       contradictions,
     };
+  }
+
+  /**
+   * Re-hydrates a fixed set of already-known contradiction ids for a persisted Synthesis
+   * response (findById/history listings) -- status/severity are re-read live (not frozen at
+   * query time) so a contradiction an owner later resolves or re-triages via the Risks &
+   * Contradictions page is reflected immediately, same "live re-check" convention as citation
+   * privacy below.
+   */
+  async getContradictionsByIds(
+    ids: string[],
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<RetrievedContradiction[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.tenantPrisma.contradiction.findMany({
+      where: { id: { in: ids }, status: 'open', organizationId },
+    });
+    return this.hydrateContradictions(rows, organizationId, canSeePrivate);
+  }
+
+  // Shared by retrieve() and getContradictionsByIds() -- looks up each contradiction's
+  // concept name and both claims' text/document, and drops any contradiction touching a
+  // private document the caller can't see.
+  private async hydrateContradictions(
+    rows: { id: string; conceptId: string; explanation: string | null; severity: string | null; claimAId: string; claimBId: string }[],
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<RetrievedContradiction[]> {
+    if (rows.length === 0) return [];
+
+    const conceptIds = [...new Set(rows.map((r) => r.conceptId))];
+    const concepts = await this.tenantPrisma.concept.findMany({ where: { id: { in: conceptIds }, organizationId } });
+    const conceptNameById = new Map(concepts.map((c) => [c.id, c.name]));
+
+    const claimIds = [...new Set(rows.flatMap((r) => [r.claimAId, r.claimBId]))];
+    const claims = await this.prisma.claim.findMany({
+      where: { id: { in: claimIds } },
+      include: { chunk: { include: { document: true } } },
+    });
+    const claimById = new Map(claims.map((c) => [c.id, c]));
+
+    const toClaimRef = (claimId: string): RetrievedClaimRef | null => {
+      const claim = claimById.get(claimId);
+      if (!claim) return null;
+      return {
+        id: claim.id,
+        text: claim.text,
+        documentId: claim.chunk.documentId,
+        documentTitle: claim.chunk.document.title,
+        isPrivate: claim.chunk.document.isPrivate,
+      };
+    };
+
+    const result: RetrievedContradiction[] = [];
+    for (const r of rows) {
+      const claimA = toClaimRef(r.claimAId);
+      const claimB = toClaimRef(r.claimBId);
+      if (!claimA || !claimB) continue; // a claim was deleted since -- don't surface a half-formed contradiction
+      if (!canSeePrivate && (claimA.isPrivate || claimB.isPrivate)) continue;
+      result.push({
+        id: r.id,
+        conceptName: conceptNameById.get(r.conceptId) ?? 'unknown concept',
+        explanation: r.explanation ?? '',
+        severity: r.severity,
+        claimA,
+        claimB,
+      });
+    }
+    return result;
   }
 
   /**
