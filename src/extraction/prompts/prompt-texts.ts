@@ -41,6 +41,8 @@ Each item in the array is one contradiction you found, with these fields:
 - "claimAIndex": number -- the index of the first conflicting claim (from the numbered list given)
 - "claimBIndex": number -- the index of the second conflicting claim
 - "explanation": string -- your best attempt at WHY the claims differ (e.g. different battery chemistry, different charge stage, different measurement conditions, different product version, different units). Never just state that they disagree -- always attempt a plausible reason for the discrepancy, even if you are not certain.
+- "businessImpact": string -- in plain language for a non-technical reader, what could actually go wrong if this contradiction is left unresolved (who is affected, what decision or process it could break). Not a restatement of "explanation" -- explanation is about WHY the claims differ, businessImpact is about WHAT HAPPENS if nobody fixes it.
+- "suggestedSeverity": "low" | "medium" | "high" | "critical" -- your best-guess starting severity based on how many people or how critical a process this affects. This is only ever a starting suggestion an owner reviews and can override, never a final decision -- when genuinely unsure, prefer "low" or "medium" over overstating it.
 
 Two claims are a genuine contradiction only when they make incompatible factual assertions that cannot both be true of the same real-world thing. Claims that are simply about different contexts, chemistries, versions, or conditions and do not actually conflict are NOT contradictions -- do not include them.
 If a real numeric or factual conflict exists, include it even if you can explain a likely reason -- the explanation is what turns a bare disagreement into a useful finding, not a reason to omit it.

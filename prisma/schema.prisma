@@ -188,6 +188,7 @@ model User {
   createdAt      DateTime       @default(now())
   disabledAt     DateTime? // set by an owner deactivating a member; null means active. Blocks login only -- see auth.service.ts
   isPrimaryOwner Boolean        @default(false) // the org's original/founding owner -- other owners can demote each other but never this one. Set only at org creation (seed.ts), never by promote/demote.
+  assignedContradictions Contradiction[] // Risks & Contradictions triage assignments -- see Contradiction.assignedUserId
 
   @@index([organizationId])
 }
@@ -318,18 +319,22 @@ model Relationship {
 // (Phase 9) rather than derived via a join -- conceptId/claimAId/claimBId are
 // bare strings with no declared Prisma relation, so there is no join path.
 model Contradiction {
-  id             String       @id @default(cuid())
-  organizationId String
-  organization   Organization @relation(fields: [organizationId], references: [id])
-  conceptId      String
-  claimAId       String
-  claimBId       String
-  explanation    String?
-  status         String       @default("open") // open | under_review | resolved | ignored
-  severity       String? // low | medium | high | critical -- null until triaged
-  assignedOwner  String? // free text, same convention as User.department/team and KnowledgeGap.assignedOwner
-  updatedAt      DateTime     @updatedAt
-  createdAt      DateTime     @default(now())
+  id                String       @id @default(cuid())
+  organizationId    String
+  organization      Organization @relation(fields: [organizationId], references: [id])
+  conceptId         String
+  claimAId          String
+  claimBId          String
+  explanation       String?
+  businessImpact    String? // LLM-generated at detection time: plain-language consequence for a non-technical reader, not a restatement of explanation
+  suggestedSeverity String? // LLM's starting-point guess (low/medium/high/critical) -- purely informational, never auto-applied to `severity` below
+  status            String       @default("open") // open | under_review | resolved | ignored
+  severity          String? // low | medium | high | critical -- owner-confirmed via triage, null until set; see suggestedSeverity for the AI's guess
+  assignedOwner     String? // free-text domain/department, same convention as User.department/team and KnowledgeGap.assignedOwner
+  assignedUserId    String? // real accountability assignment to an org member -- distinct from assignedOwner's free-text domain
+  assignedUser      User?        @relation(fields: [assignedUserId], references: [id])
+  updatedAt         DateTime     @updatedAt
+  createdAt         DateTime     @default(now())
 
   @@index([organizationId])
 }

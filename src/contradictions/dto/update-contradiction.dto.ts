@@ -15,4 +15,9 @@ export class UpdateContradictionDto {
   @IsOptional()
   @IsString()
   assignedOwner?: string;
+
+  // Empty string clears the assignment -- same "explicit unassign" convention as assignedOwner.
+  @IsOptional()
+  @IsString()
+  assignedUserId?: string;
 }

@@ -29,13 +29,34 @@ export interface ContradictionSummary {
   id: string;
   status: string;
   explanation: string | null;
+  businessImpact: string | null;
+  /** LLM's starting-point guess, purely informational -- never auto-applied to `severity`. */
+  suggestedSeverity: string | null;
+  /** Templated (not LLM-generated) triage steps -- see buildRecommendedAction. */
+  recommendedAction: string[];
   severity: string | null;
   assignedOwner: string | null;
+  assignedUser: { id: string; email: string } | null;
   concept: { id: string; name: string } | null;
   claimA: ClaimSummary | null;
   claimB: ClaimSummary | null;
+  /** Total claims resolved to this concept (subject role), and how many of those have ever
+   * appeared in a contradiction pair for it -- both counted across all statuses, not just open. */
+  claimsFound: number;
+  conflictingClaims: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+// Deliberately templated, not LLM-generated -- procedural triage guidance that never asserts
+// which claim is correct, same reasoning as SynthesisService's /query recommendation.
+function buildRecommendedAction(conceptName: string, claimA: ClaimSummary | null, claimB: ClaimSummary | null): string[] {
+  if (!claimA || !claimB) return [];
+  return [
+    `Review "${claimA.documentTitle}" and "${claimB.documentTitle}".`,
+    `Determine the current approved value for ${conceptName}.`,
+    'Retire or update whichever document is outdated.',
+  ];
 }
 
 @Injectable()
@@ -63,10 +84,15 @@ export class ContradictionsService {
     id: string,
     organizationId: string,
     canSeePrivate: boolean,
-    updates: { status?: string; severity?: string; assignedOwner?: string },
+    updates: { status?: string; severity?: string; assignedOwner?: string; assignedUserId?: string },
   ): Promise<ContradictionSummary> {
     const existing = await this.tenantPrisma.contradiction.findUnique({ where: orgScopedId(id, organizationId) });
     if (!existing) throw new NotFoundException('Contradiction not found');
+
+    if (updates.assignedUserId) {
+      const assignee = await this.tenantPrisma.user.findUnique({ where: { id: updates.assignedUserId, organizationId } });
+      if (!assignee) throw new NotFoundException('Assignee not found in this organization');
+    }
 
     const row = await this.tenantPrisma.contradiction.update({
       where: orgScopedId(id, organizationId),
@@ -74,6 +100,8 @@ export class ContradictionsService {
         ...(updates.status && { status: updates.status }),
         ...(updates.severity !== undefined && { severity: updates.severity }),
         ...(updates.assignedOwner !== undefined && { assignedOwner: updates.assignedOwner }),
+        // Empty string clears the assignment (matches assignedOwner's convention).
+        ...(updates.assignedUserId !== undefined && { assignedUserId: updates.assignedUserId || null }),
       },
     });
 
@@ -96,6 +124,33 @@ export class ContradictionsService {
     organizationId: string,
     canSeePrivate: boolean,
   ): Promise<ContradictionSummary[]> {
+    const conceptIds = [...new Set(rows.map((r) => r.conceptId))];
+    const assignedUserIds = [...new Set(rows.map((r) => r.assignedUserId).filter((id): id is string => !!id))];
+
+    // {in: []} is a valid empty-match filter (not "no filter" like an undefined value), so
+    // these can run unconditionally rather than branching on conceptIds/assignedUserIds being empty.
+    const [claimsFoundCounts, conceptContradictions, assignedUsers] = await Promise.all([
+      this.prisma.conceptClaim.groupBy({ by: ['conceptId'], where: { conceptId: { in: conceptIds }, role: 'subject' }, _count: { _all: true } }),
+      // Conflicting-claims count is per concept, across every contradiction ever detected for
+      // it (any status) -- not just the rows being rendered right now, since a concept can
+      // have more than one contradiction pair.
+      this.tenantPrisma.contradiction.findMany({
+        where: { conceptId: { in: conceptIds }, organizationId },
+        select: { conceptId: true, claimAId: true, claimBId: true },
+      }),
+      this.tenantPrisma.user.findMany({ where: { id: { in: assignedUserIds }, organizationId }, select: { id: true, email: true } }),
+    ]);
+
+    const claimsFoundByConcept = new Map(claimsFoundCounts.map((c) => [c.conceptId, c._count._all]));
+    const conflictingClaimIdsByConcept = new Map<string, Set<string>>();
+    for (const c of conceptContradictions) {
+      const set = conflictingClaimIdsByConcept.get(c.conceptId) ?? new Set<string>();
+      set.add(c.claimAId);
+      set.add(c.claimBId);
+      conflictingClaimIdsByConcept.set(c.conceptId, set);
+    }
+    const assignedUserById = new Map(assignedUsers.map((u) => [u.id, u]));
+
     const withClaims = await Promise.all(
       rows.map(async (row) => {
         const [concept, claimA, claimB] = await Promise.all([
@@ -118,18 +173,28 @@ export class ContradictionsService {
       ? withClaims
       : withClaims.filter(({ claimA, claimB }) => !claimA?.isPrivate && !claimB?.isPrivate);
 
-    return visible.map(({ row, concept, claimA, claimB }) => ({
-      id: row.id,
-      status: row.status,
-      explanation: row.explanation,
-      severity: row.severity,
-      assignedOwner: row.assignedOwner,
-      concept: concept ? { id: concept.id, name: concept.name } : null,
-      claimA: claimA ? stripPrivacy(claimA) : null,
-      claimB: claimB ? stripPrivacy(claimB) : null,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-    }));
+    return visible.map(({ row, concept, claimA, claimB }) => {
+      const strippedClaimA = claimA ? stripPrivacy(claimA) : null;
+      const strippedClaimB = claimB ? stripPrivacy(claimB) : null;
+      return {
+        id: row.id,
+        status: row.status,
+        explanation: row.explanation,
+        businessImpact: row.businessImpact,
+        suggestedSeverity: row.suggestedSeverity,
+        recommendedAction: buildRecommendedAction(concept?.name ?? 'this topic', strippedClaimA, strippedClaimB),
+        severity: row.severity,
+        assignedOwner: row.assignedOwner,
+        assignedUser: row.assignedUserId ? (assignedUserById.get(row.assignedUserId) ?? null) : null,
+        concept: concept ? { id: concept.id, name: concept.name } : null,
+        claimA: strippedClaimA,
+        claimB: strippedClaimB,
+        claimsFound: claimsFoundByConcept.get(row.conceptId) ?? 0,
+        conflictingClaims: conflictingClaimIdsByConcept.get(row.conceptId)?.size ?? 0,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      };
+    });
   }
 
   private async loadClaimSummary(claimId: string): Promise<ClaimSummaryWithPrivacy | null> {

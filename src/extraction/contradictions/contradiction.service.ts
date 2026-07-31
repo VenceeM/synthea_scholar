@@ -16,16 +16,35 @@ interface ClaimForComparison {
   chunk: { documentId: string; document: { title: string } };
 }
 
-interface ContradictionDecision {
+const VALID_SEVERITIES = new Set(['low', 'medium', 'high', 'critical']);
+
+// The LLM-returned shape, before defaulting -- only claimAIndex/claimBIndex/explanation are
+// required; businessImpact/suggestedSeverity may be absent or malformed without invalidating
+// an otherwise-genuine decision.
+interface RawContradictionDecision {
   claimAIndex: number;
   claimBIndex: number;
   explanation: string;
 }
 
-function isContradictionDecision(value: unknown): value is ContradictionDecision {
+function isRawContradictionDecision(value: unknown): value is RawContradictionDecision {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
   return typeof v.claimAIndex === 'number' && typeof v.claimBIndex === 'number' && typeof v.explanation === 'string';
+}
+
+interface ContradictionDecision extends RawContradictionDecision {
+  businessImpact: string;
+  suggestedSeverity: string | null;
+}
+
+function normalizeDecision(raw: RawContradictionDecision & Record<string, unknown>): ContradictionDecision {
+  const suggestedSeverity = typeof raw.suggestedSeverity === 'string' ? raw.suggestedSeverity.toLowerCase() : null;
+  return {
+    ...raw,
+    businessImpact: typeof raw.businessImpact === 'string' ? raw.businessImpact : '',
+    suggestedSeverity: suggestedSeverity && VALID_SEVERITIES.has(suggestedSeverity) ? suggestedSeverity : null,
+  };
 }
 
 @Injectable()
@@ -62,7 +81,7 @@ export class ContradictionService {
       const claimA = claims[decision.claimAIndex];
       const claimB = claims[decision.claimBIndex];
       if (!claimA || !claimB || claimA.id === claimB.id) continue;
-      if (await this.createContradictionIfNew(conceptId, claimA.id, claimB.id, decision.explanation, organizationId)) {
+      if (await this.createContradictionIfNew(conceptId, claimA.id, claimB.id, decision, organizationId)) {
         created++;
       }
     }
@@ -73,7 +92,7 @@ export class ContradictionService {
     conceptId: string,
     claimAId: string,
     claimBId: string,
-    explanation: string,
+    decision: ContradictionDecision,
     organizationId: string,
   ): Promise<boolean> {
     const existing = await this.tenantPrisma.contradiction.findFirst({
@@ -89,7 +108,16 @@ export class ContradictionService {
     if (existing) return false;
 
     await this.tenantPrisma.contradiction.create({
-      data: { conceptId, claimAId, claimBId, explanation, status: 'open', organizationId },
+      data: {
+        conceptId,
+        claimAId,
+        claimBId,
+        explanation: decision.explanation,
+        businessImpact: decision.businessImpact || null,
+        suggestedSeverity: decision.suggestedSeverity,
+        status: 'open',
+        organizationId,
+      },
     });
     return true;
   }
@@ -110,7 +138,9 @@ export class ContradictionService {
       const raw = await this.llm.complete(systemPrompt, userMessage);
       const parsed: unknown = JSON.parse(stripCodeFences(raw));
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter(isContradictionDecision);
+      return parsed
+        .filter(isRawContradictionDecision)
+        .map((d) => normalizeDecision(d as RawContradictionDecision & Record<string, unknown>));
     } catch (err) {
       this.logger.warn(`Contradiction comparison failed for concept "${conceptName}": ${(err as Error).message}`);
       return [];
