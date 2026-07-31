@@ -45,6 +45,7 @@ import { ScopesGuard } from '../auth/guards/scopes.guard';
 import { Scopes } from '../auth/decorators/scopes.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/decorators/current-user.decorator';
+import { canSeePrivateDocuments } from '../auth/can-see-private-documents.util';
 
 const UPLOAD_DIR = join(process.cwd(), 'uploads');
 
@@ -297,7 +298,15 @@ export class IngestionController {
     return { ...document, metadata: metadata ? safeMetadata : null };
   }
 
+  // Overrides the controller-level owner-only restriction: members can download a document's
+  // source file too, as long as it isn't private -- e.g. a citation on a query answer they
+  // asked. Checked below via canSeePrivateDocuments, same convention as Synthesis/
+  // Contradictions/Concepts filtering private content out of member-visible reads. This is
+  // narrower than opening up the whole controller: members still can't list/browse the
+  // Knowledge Base (findAll/findOne/findChunks stay owner-only), just download a file they
+  // already know the id of.
   @Get(':id/file')
+  @Roles('owner', 'member')
   @Scopes('documents:read')
   async downloadFile(
     @Param('id') id: string,
@@ -305,7 +314,11 @@ export class IngestionController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<StreamableFile> {
     const document = await this.tenantPrisma.document.findUnique({ where: orgScopedId(id, user.organizationId) });
-    if (!document) throw new NotFoundException('Document not found');
+    // Same "act as if it doesn't exist" response for a private document a member can't see,
+    // rather than a distinct 403 that would confirm a private document exists at this id.
+    if (!document || (document.isPrivate && !canSeePrivateDocuments(user))) {
+      throw new NotFoundException('Document not found');
+    }
     if (!document.filePath) throw new NotFoundException('No source file is stored for this document');
 
     try {
