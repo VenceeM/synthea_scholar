@@ -26,6 +26,7 @@ export interface SanitizedUser {
 export interface MemberSummary {
   id: string;
   email: string;
+  role: string;
   department: string | null;
   team: string | null;
   createdAt: Date;
@@ -200,6 +201,7 @@ export class AuthService {
       return {
         id: user.id,
         email: user.email,
+        role: user.role,
         department: user.department,
         team: user.team,
         createdAt: user.createdAt,
@@ -234,11 +236,14 @@ export class AuthService {
     ]);
   }
 
+  // Lists every user in the org (owner(s) + members), not just members -- needed so an
+  // owner can see who's already an owner before promoting someone else, and see the result
+  // of a promotion (a promoted user's role flips in this same list, not a separate one).
   async listMembers(organizationId: string): Promise<MemberSummary[]> {
     return this.prisma.user.findMany({
-      where: { role: MEMBER_ROLE, organizationId },
-      select: { id: true, email: true, department: true, team: true, createdAt: true },
-      orderBy: { createdAt: 'desc' },
+      where: { organizationId },
+      select: { id: true, email: true, role: true, department: true, team: true, createdAt: true },
+      orderBy: [{ role: 'asc' }, { createdAt: 'desc' }],
     });
   }
 
@@ -250,6 +255,56 @@ export class AuthService {
     // member created survive deletion (they belong to the org, not the member).
     await this.prisma.refreshToken.deleteMany({ where: { userId: id } });
     await this.prisma.user.delete({ where: { id } });
+  }
+
+  // Revokes the promoted user's existing refresh tokens so the role change takes effect on
+  // their next login rather than silently after their current access token expires (same
+  // "sensitive account change revokes sessions" convention as changePassword).
+  async promoteMember(id: string, organizationId: string): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
+    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id }, data: { role: 'owner' } }),
+      this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+    ]);
+
+    return {
+      id: updated.id,
+      email: updated.email,
+      role: updated.role,
+      department: updated.department,
+      team: updated.team,
+      createdAt: updated.createdAt,
+    };
+  }
+
+  // Demotion complement to promoteMember. Blocks demoting an org's last remaining owner --
+  // there's no public /auth/register, so a zero-owner org would have no one left who can
+  // manage members/API keys/audits. Self-demotion is allowed as long as another owner
+  // remains. Same refresh-token revocation convention as promoteMember/changePassword.
+  async demoteMember(id: string, organizationId: string): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
+    if (!user || user.role !== 'owner') throw new NotFoundException('Owner not found');
+
+    const ownerCount = await this.prisma.user.count({ where: { organizationId, role: 'owner' } });
+    if (ownerCount <= 1) {
+      throw new ConflictException('Cannot demote the only owner in the organization');
+    }
+
+    const [updated] = await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id }, data: { role: MEMBER_ROLE } }),
+      this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+    ]);
+
+    return {
+      id: updated.id,
+      email: updated.email,
+      role: updated.role,
+      department: updated.department,
+      team: updated.team,
+      createdAt: updated.createdAt,
+    };
   }
 
   // Org-owned (Phase 9): an external client integrating its own frontend authenticates as

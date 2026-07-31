@@ -117,6 +117,20 @@ export class AuthController {
     await this.authService.deleteMember(id, user.organizationId);
   }
 
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Patch('members/:id/promote')
+  async promoteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.promoteMember(id, user.organizationId);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles('owner')
+  @Patch('members/:id/demote')
+  async demoteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.authService.demoteMember(id, user.organizationId);
+  }
+
   // Org-owned API keys for programmatic/automation callers (e.g. an external client's own
   // backend integrating against this API) -- owner-only to issue/list/revoke, same as members.
   @UseGuards(RolesGuard)

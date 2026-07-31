@@ -2,31 +2,35 @@
 
 AI knowledge synthesis engine: ingests documents, extracts claims, builds a concept graph, detects contradictions, and answers questions with cited, structured synthesis. Built as a product on top of the existing AI Automation Framework — reuse its Task/Execution/ToolCall/Log pattern, don't build a parallel job system.
 
-Full phase-by-phase build plan: `docs/synthea-scholar-project-plan.md`. Read it before starting any phase. Work through phases in order; don't start Phase N+1 until Phase N's "Done when" checklist passes.
+Full phase-by-phase build plan: `docs/synthea-scholar-project-plan.md`. Read it before starting any phase. Phases 1–9 (data model through multi-tenancy) are complete; the doc's final section covers what's been built since (business-facing reporting/triage UX). Work through phases in order for anything new; don't start a phase's work until the prior one's "Done when" checklist passes.
 
 ## Stack
 - API: NestJS (existing app, extend it — don't scaffold a new one)
-- DB: PostgreSQL + Prisma + `pgvector` extension (single-tenant through Phase 8; Phase 9 adds `Organization`-based multi-tenancy — see plan doc, don't start early)
+- DB: PostgreSQL + Prisma + `pgvector` extension. **Multi-tenant since Phase 9 (shipped 2026-07-30)**: `Organization` is a hard row-level data boundary, enforced by a Prisma extension (`src/prisma/tenant-scope.extension.ts`) that throws if a query on a tenant-scoped model omits `organizationId`. When adding a new tenant-scoped model, add it to that extension's `TENANT_SCOPED_MODELS` set.
 - Queue: Redis + BullMQ, chained jobs per pipeline stage
-- LLM: Claude API via existing `AiProviderKey` model
-- Embeddings: Voyage AI (check `Integration` model for configured provider before assuming)
+- LLM: Claude API via existing `AiProviderKey` model (Gemini and local Ollama providers also wired up — see `src/extraction/llm/providers/`, selected via `LLM_PROVIDER` env var)
+- Embeddings: Voyage AI or local Ollama (check `Integration`/`EMBEDDING_PROVIDER` env var for configured provider before assuming)
 - Parsing: `unpdf` (PDF), `mammoth` (DOCX), `@mozilla/readability` + `jsdom` (web)
+- PDF generation (for Audit/Reports export): `pdfkit`
 - Auth: JWT (access + refresh) via Passport, plus hashed API keys for programmatic callers
-- Frontend (Phase 8 only, do not start early): Next.js + React + `react-flow`
+- Frontend: Next.js + React + `react-flow`, in a **separate repo** (`Synthea_Scholar_Frontend`), not this one — built out through Phase 8 and substantially extended since (see plan doc's final section)
 
 ## Commands
 ```
-npm run start:dev          # NestJS dev server
-npx prisma migrate dev     # run migrations
+npm run start:dev          # NestJS dev server (watch mode)
+npx prisma migrate dev     # run migrations (add --create-only to hand-edit generated SQL before applying)
 npx prisma studio          # inspect DB
+npm run db:seed            # tsx prisma/seed.ts — seeds 2 orgs with owner users, for multi-tenant testing
+npm run lint                # eslint --fix
 npm run test               # unit tests
-npm run test:e2e           # e2e tests
+npm run test:e2e           # e2e tests (auth, document-visibility, multi-tenancy specs)
 ```
-(Update these once actual package.json scripts are confirmed — do not assume, check package.json.)
 
 ## Domain model
-User/ApiKey (auth) + Documents → Chunks (+ embeddings) → Claims → Concepts → Relationships → Contradictions → Synthesis.
-Schema for all of these lives in `prisma/schema.prisma`, appended to the existing framework models (Worker, AiProviderKey, Integration, Tool, Prompt, Task/Execution/ToolCall, Schedule, Conversation/Message, Log). See the plan doc Phase 1 for full model definitions — do not redesign the schema from scratch.
+Organization (tenant root) + User/ApiKey (auth) + Documents → Chunks (+ embeddings) → Claims → Concepts → Relationships → Contradictions → Synthesis. Plus two workflow-tracking additions: `KnowledgeGap` (1:1 with a gap-flagged `Synthesis` row — triage state only, question/answer stays on `Synthesis`) and `AuditRun` (a point-in-time snapshot/report over existing `Contradiction`+gap data, not a new detection pass).
+Schema for all of these lives in `prisma/schema.prisma`, appended to the existing framework models (Worker, AiProviderKey, Integration, Tool, Prompt, Task/Execution/ToolCall, Schedule, Conversation/Message, Log). See the plan doc Phase 1 for the original model definitions, and its final section for what's been added since — do not redesign the schema from scratch.
+
+**Nav/product naming ≠ model naming** — the frontend renamed several pages to more business-friendly labels; the underlying models/routes did not change to match. When working across the stack, translate: Knowledge Base = Documents, Knowledge Map = Concepts, Risks & Contradictions = Contradictions, Reports = historical `AuditRun` browsing, Audit Center = running new `AuditRun`s, Knowledge Gaps = the `KnowledgeGap` triage page.
 
 ## Pipeline stages (each is a Tool invoked by Task/Execution)
 1. `ParseDocument` → `ChunkDocument` → `EmbedChunks` (Phase 3)
@@ -34,10 +38,12 @@ Schema for all of these lives in `prisma/schema.prisma`, appended to the existin
 3. `DetectContradictions` (Phase 5)
 4. Query-time retrieval + `Synthesize` (Phase 6, not a background job — runs on request)
 
+`Document.status` internally has ~11 granular values across these stages (see `src/ingestion/queue/ingestion.processor.ts`) — `analyzed` is the real terminal success state, not `chunked`. Never rename these for UI purposes; `src/ingestion/document-status.util.ts` maps them down to a 4-value display status (`pending`/`processing`/`indexed`/`failed`) instead. The frontend's terminal-status polling (`documents/page.tsx`) is keyed on the raw values — if you touch either side, keep both in sync by hand, there's no shared enum.
+
 ## Authentication & security (Phase 2 — build before anything is network-reachable)
 - **Secure by default, opt out explicitly.** A global `JwtAuthGuard` (via `APP_GUARD`) protects every route. Only `@Public()`-decorated routes (e.g. `/health`) skip it. Never add a new controller/route without confirming it's covered by the global guard or intentionally marked public.
 - **Two auth paths:** JWT (access + refresh) via Passport for interactive/user auth; hashed API keys (`ApiKeyGuard`) for programmatic/automation callers. Store only key hashes, never raw keys, after showing the raw value once at creation.
-- **Single-tenant (through Phase 8):** one seeded owner `User`, plus owner-provisioned `member` accounts (read/query access only) — no public `/auth/register` endpoint. Org scoping is deliberately out until Phase 9; don't add it early.
+- **Multi-tenant (Phase 9, live):** each `Organization` is a hard data boundary — one owner `User` per org (seeded), plus owner-provisioned `member` accounts (query-only access) — no public `/auth/register` endpoint. Every tenant-scoped model requires `organizationId` in every query; the `tenant-scope.extension.ts` Prisma extension throws (not silently leaks) if it's missing. `member`/`owner` role is *within* an organization, not global.
 - Passwords: `bcrypt` hashed, never logged, never returned in any response.
 - Every endpoint: `class-validator` DTOs + global `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })`.
 - File uploads (ingestion endpoint): enforce max size, allow-list MIME types (pdf/docx/txt), sanitize filenames — don't trust client-supplied extensions.
@@ -54,8 +60,9 @@ Schema for all of these lives in `prisma/schema.prisma`, appended to the existin
 - Don't over-merge concepts — when in doubt during concept resolution, keep concepts separate rather than collapsing distinct ideas into one.
 - Never commit `.env`, API keys, or credentials.
 - Every new route must be covered by the global auth guard or explicitly marked `@Public()` — no exceptions, no "I'll add auth later."
-- Stay single-tenant through Phase 8 — the owner/member role split is roles *within one account*, not org scoping. Don't add `organizationId`/tenant scoping to any model until Phase 9, and when you do, follow that phase's plan doc section exactly (row-level tenancy + enforced auto-scoping middleware, not just an FK).
-- Don't build the Neo4j graph DB or full gap-detection reasoner unless the plan doc's Phase 5/6 notes say otherwise — these are explicit stretch goals, not MVP scope.
+- Every new tenant-scoped model must be added to `TENANT_SCOPED_MODELS` in `src/prisma/tenant-scope.extension.ts`, and every query against it must include `organizationId` — the extension throws on `findMany`/`update`/`delete`/`count`/etc. missing it, but does **not** cover `upsert` (checked by op name, `upsert` isn't in its guarded list) or raw `$queryRaw`/`$queryRawUnsafe` calls (pgvector similarity search bypasses the extension entirely) — those must be scoped by hand; see `retrieval.service.ts` for the pattern.
+- Don't build the Neo4j graph DB or a full automated gap-detection/contradiction-resolution reasoner — these are explicit stretch goals, not MVP scope. The `KnowledgeGap`/`Contradiction` triage workflows (status/severity/assigned-owner) are manual, owner-driven tracking on top of the existing lightweight heuristics, not new detection logic — don't let "triage" work drift into building a smarter detector.
+- When a business-facing spec asks to rename/restructure something, check whether the underlying field is live/actively written (e.g. by a background pipeline) before renaming its values — prefer adding a display-only mapping layer (see `document-status.util.ts`) over renaming a field the pipeline itself still writes.
 
 ## Testing checkpoints
 Use real documents (inverter manuals, research papers), not toy examples, when validating each phase. Specific test scenarios are listed under each phase in the plan doc — run them before marking a phase done.
