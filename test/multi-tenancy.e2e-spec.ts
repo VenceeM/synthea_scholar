@@ -111,6 +111,10 @@ describe('Multi-tenancy (e2e)', () => {
   afterAll(async () => {
     await prisma.contradiction.deleteMany({ where: { id: { in: cleanup.contradictions } } });
     await prisma.concept.deleteMany({ where: { id: { in: cleanup.concepts } } });
+    // KnowledgeGap.synthesisId is a RESTRICT fk -- must go first, or deleting a Synthesis that
+    // got a gap row (an empty/low-confidence answer during the test) throws and aborts every
+    // step below it, silently leaving the rest of this cleanup undone.
+    await prisma.knowledgeGap.deleteMany({ where: { synthesisId: { in: cleanup.syntheses } } });
     await prisma.synthesis.deleteMany({ where: { id: { in: cleanup.syntheses } } });
     await prisma.apiKey.deleteMany({ where: { id: { in: cleanup.apiKeys } } });
     await prisma.refreshToken.deleteMany({ where: { userId: { in: cleanup.users } } });

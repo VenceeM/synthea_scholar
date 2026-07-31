@@ -167,6 +167,10 @@ describe('Document visibility (e2e)', () => {
     // A failed /query call (e.g. embedding/LLM provider error) pushes `undefined` here --
     // filter it out so one bad id doesn't crash cleanup and mask the real test results.
     const synthesisIds = cleanup.synthesisIds.filter((id): id is string => Boolean(id));
+    // KnowledgeGap.synthesisId is a RESTRICT fk -- must go first, or deleting a Synthesis that
+    // got a gap row (an empty/low-confidence answer during the test) throws and aborts every
+    // step below it, silently leaving the rest of this cleanup undone.
+    await prisma.knowledgeGap.deleteMany({ where: { synthesisId: { in: synthesisIds } } });
     await prisma.synthesis.deleteMany({ where: { id: { in: synthesisIds } } });
     await prisma.apiKey.deleteMany({ where: { id: { in: cleanup.apiKeyIds } } });
     await prisma.claim.deleteMany({ where: { chunk: { documentId: { in: cleanup.documentIds } } } });
