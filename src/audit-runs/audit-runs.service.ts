@@ -5,7 +5,7 @@ import { TENANT_PRISMA } from '../prisma/prisma.module';
 import type { TenantPrismaClient } from '../prisma/prisma.module';
 import { orgScopedId } from '../prisma/org-scope.util';
 import { ContradictionsService, ContradictionSummary } from '../contradictions/contradictions.service';
-import { SynthesisService, SynthesisResponse } from '../synthesis/synthesis.service';
+import { SynthesisService, GapEntryResponse } from '../synthesis/synthesis.service';
 import { LlmService } from '../extraction/llm/llm.service';
 import { PromptService } from '../extraction/prompts/prompt.service';
 import { DashboardService } from '../dashboard/dashboard.service';
@@ -49,7 +49,14 @@ export interface AuditRunSummary {
 export interface AuditRunDetail extends AuditRunSummary {
   executiveSummary: string | null;
   contradictions: ContradictionSummary[];
-  gaps: SynthesisResponse[];
+  gaps: GapEntryResponse[];
+}
+
+export interface AuditTrendPoint {
+  number: number;
+  createdAt: Date;
+  healthScore: number | null;
+  contradictionCount: number;
 }
 
 @Injectable()
@@ -90,7 +97,7 @@ export class AuditRunsService {
 
     const [contradictionDetails, gapDetails] = await Promise.all([
       this.contradictions.listByIds(contradictionIds, organizationId, canSeePrivate),
-      this.synthesis.listByIds(gapSynthesisIds, organizationId, canSeePrivate),
+      this.synthesis.listGapsByIds(gapSynthesisIds, organizationId, canSeePrivate),
     ]);
 
     const executiveSummary = await this.generateExecutiveSummary(documentCount, claimCount, contradictionDetails, gapDetails);
@@ -172,9 +179,25 @@ export class AuditRunsService {
     if (!run) throw new NotFoundException('Audit run not found');
     const [contradictionDetails, gapDetails] = await Promise.all([
       this.contradictions.listByIds(run.contradictionIds, organizationId, canSeePrivate),
-      this.synthesis.listByIds(run.gapSynthesisIds, organizationId, canSeePrivate),
+      this.synthesis.listGapsByIds(run.gapSynthesisIds, organizationId, canSeePrivate),
     ]);
     return this.toDetail(run, contradictionDetails, gapDetails);
+  }
+
+  /**
+   * Recent org-wide health-score/contradiction-count history for the PDF's Trend Analysis
+   * section -- ascending by run number so charts read left-to-right, oldest first. Org-wide
+   * and scope-independent by design, same reasoning as healthScore itself (see schema comment):
+   * one consistent trend line regardless of which document subset any individual run audited.
+   */
+  async getTrend(organizationId: string, limit = 6): Promise<AuditTrendPoint[]> {
+    const rows = await this.tenantPrisma.auditRun.findMany({
+      where: { organizationId },
+      orderBy: { number: 'desc' },
+      take: limit,
+      select: { number: true, createdAt: true, healthScore: true, contradictionCount: true },
+    });
+    return rows.reverse();
   }
 
   private async resolveDocumentScope(dto: CreateAuditRunDto, organizationId: string): Promise<string[]> {
@@ -245,7 +268,7 @@ export class AuditRunsService {
     documentCount: number,
     claimCount: number,
     contradictions: ContradictionSummary[],
-    gaps: SynthesisResponse[],
+    gaps: GapEntryResponse[],
   ): Promise<string> {
     const fallback = `Audited ${documentCount} document(s) and ${claimCount} claim(s). Found ${contradictions.length} open contradiction(s) and ${gaps.length} knowledge gap(s).`;
     try {
@@ -293,7 +316,7 @@ ${gapExamples}`;
     };
   }
 
-  private toDetail(run: AuditRunRow, contradictions: ContradictionSummary[], gaps: SynthesisResponse[]): AuditRunDetail {
+  private toDetail(run: AuditRunRow, contradictions: ContradictionSummary[], gaps: GapEntryResponse[]): AuditRunDetail {
     return { ...this.toSummary(run), executiveSummary: run.executiveSummary, contradictions, gaps };
   }
 }

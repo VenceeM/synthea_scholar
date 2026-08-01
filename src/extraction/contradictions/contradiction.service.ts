@@ -19,8 +19,8 @@ interface ClaimForComparison {
 const VALID_SEVERITIES = new Set(['low', 'medium', 'high', 'critical']);
 
 // The LLM-returned shape, before defaulting -- only claimAIndex/claimBIndex/explanation are
-// required; businessImpact/suggestedSeverity may be absent or malformed without invalidating
-// an otherwise-genuine decision.
+// required; issueTitle/businessImpact/suggestedSeverity/suggestedOwner may be absent or
+// malformed without invalidating an otherwise-genuine decision.
 interface RawContradictionDecision {
   claimAIndex: number;
   claimBIndex: number;
@@ -34,16 +34,26 @@ function isRawContradictionDecision(value: unknown): value is RawContradictionDe
 }
 
 interface ContradictionDecision extends RawContradictionDecision {
+  issueTitle: string | null;
   businessImpact: string;
   suggestedSeverity: string | null;
+  suggestedOwner: string | null;
 }
 
-function normalizeDecision(raw: RawContradictionDecision & Record<string, unknown>): ContradictionDecision {
+// availableDepartments gates suggestedOwner: the model is told to copy a name exactly from
+// this list, but a defensive re-check here (rather than trusting it did) is what actually
+// guarantees a stored suggestion is always either a real department or null, never an
+// invented one -- same "never invent, never trust the model's own constraint-following"
+// posture as suggestedSeverity's VALID_SEVERITIES check.
+function normalizeDecision(raw: RawContradictionDecision & Record<string, unknown>, availableDepartments: string[]): ContradictionDecision {
   const suggestedSeverity = typeof raw.suggestedSeverity === 'string' ? raw.suggestedSeverity.toLowerCase() : null;
+  const suggestedOwner = typeof raw.suggestedOwner === 'string' ? raw.suggestedOwner : null;
   return {
     ...raw,
+    issueTitle: typeof raw.issueTitle === 'string' && raw.issueTitle.trim() ? raw.issueTitle.trim() : null,
     businessImpact: typeof raw.businessImpact === 'string' ? raw.businessImpact : '',
     suggestedSeverity: suggestedSeverity && VALID_SEVERITIES.has(suggestedSeverity) ? suggestedSeverity : null,
+    suggestedOwner: suggestedOwner && availableDepartments.includes(suggestedOwner) ? suggestedOwner : null,
   };
 }
 
@@ -74,7 +84,12 @@ export class ContradictionService {
     const distinctDocumentIds = new Set(claims.map((c) => c.chunk.documentId));
     if (claims.length < 2 || distinctDocumentIds.size < 2) return 0;
 
-    const decisions = await this.askForContradictions(concept.name, claims);
+    // Organization isn't tenant-scoped in the extension's sense (queried by its own id, not a
+    // foreign organizationId) -- same pattern as AuditRunsService.getOrganizationName.
+    const org = await this.tenantPrisma.organization.findUnique({ where: { id: organizationId }, select: { departments: true } });
+    const availableDepartments = org?.departments ?? [];
+
+    const decisions = await this.askForContradictions(concept.name, claims, availableDepartments);
 
     let created = 0;
     for (const decision of decisions) {
@@ -113,8 +128,10 @@ export class ContradictionService {
         claimAId,
         claimBId,
         explanation: decision.explanation,
+        issueTitle: decision.issueTitle,
         businessImpact: decision.businessImpact || null,
         suggestedSeverity: decision.suggestedSeverity,
+        suggestedOwner: decision.suggestedOwner,
         status: 'open',
         organizationId,
       },
@@ -124,7 +141,11 @@ export class ContradictionService {
 
   // Defensive parsing, same conventions as claim extraction. Any failure yields zero
   // contradictions rather than crashing the stage -- a missed comparison is recoverable.
-  private async askForContradictions(conceptName: string, claims: ClaimForComparison[]): Promise<ContradictionDecision[]> {
+  private async askForContradictions(
+    conceptName: string,
+    claims: ClaimForComparison[],
+    availableDepartments: string[],
+  ): Promise<ContradictionDecision[]> {
     try {
       const systemPrompt = await this.prompts.getOrCreate(
         DETECT_CONTRADICTIONS_PROMPT_NAME,
@@ -133,14 +154,15 @@ export class ContradictionService {
       const claimList = claims
         .map((c, i) => `${i}. [Document: "${c.chunk.document.title}"] ${c.subject} -- ${c.predicate} --> ${c.object} (source: "${c.text}")`)
         .join('\n');
-      const userMessage = `Claims about "${conceptName}":\n${claimList}`;
+      const departmentsList = availableDepartments.length > 0 ? availableDepartments.join(', ') : '(none configured)';
+      const userMessage = `Claims about "${conceptName}":\n${claimList}\n\nAvailable departments: ${departmentsList}`;
 
       const raw = await this.llm.complete(systemPrompt, userMessage);
       const parsed: unknown = JSON.parse(stripCodeFences(raw));
       if (!Array.isArray(parsed)) return [];
       return parsed
         .filter(isRawContradictionDecision)
-        .map((d) => normalizeDecision(d as RawContradictionDecision & Record<string, unknown>));
+        .map((d) => normalizeDecision(d as RawContradictionDecision & Record<string, unknown>, availableDepartments));
     } catch (err) {
       this.logger.warn(`Contradiction comparison failed for concept "${conceptName}": ${(err as Error).message}`);
       return [];

@@ -28,10 +28,16 @@ function stripPrivacy(claim: ClaimSummaryWithPrivacy): ClaimSummary {
 export interface ContradictionSummary {
   id: string;
   status: string;
+  /** LLM-generated short headline, from the same detection call as businessImpact -- falls
+   * back to the resolved concept's name in the UI when null (older rows predate this field). */
+  issueTitle: string | null;
   explanation: string | null;
   businessImpact: string | null;
   /** LLM's starting-point guess, purely informational -- never auto-applied to `severity`. */
   suggestedSeverity: string | null;
+  /** LLM's starting-point guess at which curated department should own this, purely
+   * informational -- never auto-applied to `assignedOwner`. */
+  suggestedOwner: string | null;
   /** Templated (not LLM-generated) triage steps -- see buildRecommendedAction. */
   recommendedAction: string[];
   severity: string | null;
@@ -187,9 +193,11 @@ export class ContradictionsService {
       return {
         id: row.id,
         status: row.status,
+        issueTitle: row.issueTitle,
         explanation: row.explanation,
         businessImpact: row.businessImpact,
         suggestedSeverity: row.suggestedSeverity,
+        suggestedOwner: row.suggestedOwner,
         recommendedAction: buildRecommendedAction(strippedClaimA, strippedClaimB),
         severity: row.severity,
         assignedOwner: row.assignedOwner,

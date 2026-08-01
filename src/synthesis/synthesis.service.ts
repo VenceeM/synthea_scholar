@@ -225,15 +225,29 @@ export class SynthesisService {
     return this.rowsToResponses(rows, organizationId, canSeePrivate);
   }
 
-  /** Audit Center drill-down: re-fetches specific gap-flagged syntheses live by id, org-scoped. */
-  async listByIds(ids: string[], organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse[]> {
+  /**
+   * Audit Center drill-down: re-fetches specific gap-flagged syntheses live by id, org-scoped,
+   * with their triage severity/status/assignedOwner joined in (same shape as listGapRegister)
+   * so the audit PDF can rank gaps into "Top Risks" alongside contradictions.
+   */
+  async listGapsByIds(ids: string[], organizationId: string, canSeePrivate: boolean): Promise<GapEntryResponse[]> {
     if (ids.length === 0) return [];
     const rows = await this.tenantPrisma.synthesis.findMany({
       where: { id: { in: ids }, organizationId },
       orderBy: { createdAt: 'desc' },
-      include: { user: { select: { email: true } } },
+      include: { user: { select: { email: true } }, knowledgeGap: true },
     });
-    return this.rowsToResponses(rows, organizationId, canSeePrivate);
+    const responses = await this.rowsToResponses(
+      rows,
+      organizationId,
+      canSeePrivate,
+    );
+    return responses.map((r, i) => ({
+      ...r,
+      status: rows[i].knowledgeGap?.status ?? 'missing',
+      severity: rows[i].knowledgeGap?.severity ?? null,
+      assignedOwner: rows[i].knowledgeGap?.assignedOwner ?? null,
+    }));
   }
 
   /**

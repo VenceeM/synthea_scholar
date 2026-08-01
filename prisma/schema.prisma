@@ -331,8 +331,10 @@ model Contradiction {
   claimAId          String
   claimBId          String
   explanation       String?
+  issueTitle        String? // LLM-generated short headline (e.g. "Recovery Point Objective Conflict"), generated at the same detection call as businessImpact -- decouples the card's headline from concept-resolution quality (a resolved concept name can be awkward when concepts over/under-merge); null falls back to the concept name in the UI
   businessImpact    String? // LLM-generated at detection time: plain-language consequence for a non-technical reader, not a restatement of explanation
   suggestedSeverity String? // LLM's starting-point guess (low/medium/high/critical) -- purely informational, never auto-applied to `severity` below
+  suggestedOwner    String? // LLM's starting-point guess at which curated department (Organization.departments) should own this -- purely informational, never auto-applied to `assignedOwner` below; always either a real department name or null, never invented
   status            String       @default("open") // open | under_review | resolved | ignored
   severity          String? // low | medium | high | critical -- owner-confirmed via triage, null until set; see suggestedSeverity for the AI's guess
   assignedOwner     String? // free-text domain/department, same convention as User.department/team and KnowledgeGap.assignedOwner

@@ -56,11 +56,12 @@ export class AuditRunsController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<StreamableFile> {
     const format: AuditReportFormat = query.format ?? 'technical';
-    const [run, organizationName] = await Promise.all([
+    const [run, organizationName, trend] = await Promise.all([
       this.auditRuns.getById(id, user.organizationId, canSeePrivateDocuments(user)),
       format === 'compliance' ? this.auditRuns.getOrganizationName(user.organizationId) : Promise.resolve(undefined),
+      this.auditRuns.getTrend(user.organizationId),
     ]);
-    const buffer = await buildAuditRunPdf(run, format, organizationName);
+    const buffer = await buildAuditRunPdf(run, format, organizationName, trend);
 
     res.set({
       'Content-Type': 'application/pdf',
