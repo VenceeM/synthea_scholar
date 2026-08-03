@@ -16,6 +16,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { TENANT_PRISMA } from '../prisma/prisma.module';
 import type { TenantPrismaClient } from '../prisma/prisma.module';
 import { orgScopedId } from '../prisma/org-scope.util';
+import { MailService } from '../mail/mail.service';
 
 const ACCESS_TOKEN_TTL = '15m';
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
@@ -30,6 +31,7 @@ export interface SanitizedUser {
   department: string | null;
   team: string | null;
   isPrimaryOwner: boolean;
+  onboardingCompletedAt: Date | null;
 }
 
 export interface MemberSummary {
@@ -45,6 +47,7 @@ export interface MemberSummary {
 
 export interface CreatedMember extends MemberSummary {
   temporaryPassword: string;
+  emailSent: boolean;
 }
 
 export interface TokenPair {
@@ -71,6 +74,7 @@ export class AuthService {
     @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
+    private readonly mail: MailService,
   ) {}
 
   private hashToken(token: string): string {
@@ -93,6 +97,7 @@ export class AuthService {
       department: user.department,
       team: user.team,
       isPrimaryOwner: user.isPrimaryOwner,
+      onboardingCompletedAt: user.onboardingCompletedAt,
     };
   }
 
@@ -153,6 +158,7 @@ export class AuthService {
       department: user.department,
       team: user.team,
       isPrimaryOwner: user.isPrimaryOwner,
+      onboardingCompletedAt: user.onboardingCompletedAt,
     });
   }
 
@@ -179,6 +185,7 @@ export class AuthService {
       department: user.department,
       team: user.team,
       isPrimaryOwner: user.isPrimaryOwner,
+      onboardingCompletedAt: user.onboardingCompletedAt,
     };
   }
 
@@ -200,6 +207,27 @@ export class AuthService {
       department: user.department,
       team: user.team,
       isPrimaryOwner: user.isPrimaryOwner,
+      onboardingCompletedAt: user.onboardingCompletedAt,
+    };
+  }
+
+  // Self-service, idempotent -- marks the first-login product tour as seen (finished or
+  // dismissed, driver.js's onDestroyed fires for both) so it never shows again. A "replay
+  // tutorial" action re-runs the tour client-side without calling this again.
+  async completeOnboarding(userId: string): Promise<SanitizedUser> {
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: { onboardingCompletedAt: new Date() },
+    });
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      organizationId: user.organizationId,
+      department: user.department,
+      team: user.team,
+      isPrimaryOwner: user.isPrimaryOwner,
+      onboardingCompletedAt: user.onboardingCompletedAt,
     };
   }
 
@@ -222,6 +250,12 @@ export class AuthService {
           team: profile?.team,
         },
       });
+      const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
+      const emailSent = await this.mail.sendMemberInviteEmail({
+        to: user.email,
+        organizationName: org.name,
+        temporaryPassword,
+      });
       return {
         id: user.id,
         email: user.email,
@@ -232,6 +266,7 @@ export class AuthService {
         disabledAt: user.disabledAt,
         isPrimaryOwner: user.isPrimaryOwner,
         temporaryPassword,
+        emailSent,
       };
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
