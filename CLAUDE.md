@@ -2,7 +2,7 @@
 
 AI knowledge synthesis engine: ingests documents, extracts claims, builds a concept graph, detects contradictions, and answers questions with cited, structured synthesis. Built as a product on top of the existing AI Automation Framework — reuse its Task/Execution/ToolCall/Log pattern, don't build a parallel job system.
 
-Full phase-by-phase build plan: `docs/synthea-scholar-project-plan.md`. Read it before starting any phase. For a non-technical explanation of the product (no schema/build detail — safe to hand to an exec or business stakeholder), see `docs/business-overview.md`. Phases 1–9 (data model through multi-tenancy) are complete; the doc's later sections cover what's been built since (business-facing reporting/triage UX, member lifecycle, contradiction governance). Work through phases in order for anything new; don't start a phase's work until the prior one's "Done when" checklist passes.
+Full phase-by-phase build plan: `docs/synthea-scholar-project-plan.md`. Read it before starting any phase. For a non-technical explanation of the product (no schema/build detail — safe to hand to an exec or business stakeholder), see `docs/business-overview.md`. For deploying off localhost (Render/Vercel/Upstash, prepared but not yet used — local dev intentionally stays on Ollama), see `docs/deployment.md`. Phases 1–9 (data model through multi-tenancy) are complete; the doc's later sections cover what's been built since (business-facing reporting/triage UX, member lifecycle, contradiction governance). Work through phases in order for anything new; don't start a phase's work until the prior one's "Done when" checklist passes.
 
 ## Stack
 - API: NestJS (existing app, extend it — don't scaffold a new one)
@@ -13,6 +13,7 @@ Full phase-by-phase build plan: `docs/synthea-scholar-project-plan.md`. Read it 
 - Parsing: `unpdf` (PDF), `mammoth` (DOCX), `@mozilla/readability` + `jsdom` (web)
 - PDF generation (for Audit/Reports export): `pdfkit`
 - Auth: JWT (access + refresh) via Passport, plus hashed API keys for programmatic callers
+- Email: transactional email via Brevo's HTTP API (`src/mail/mail.service.ts`) — currently used for the member-invite email sent on `POST /auth/members`. Soft-fails (logs a warning, never throws) if `BREVO_API_KEY`/`MAIL_FROM_EMAIL` are unset, so member creation still works via the owner manually sharing the temporary password shown once in the API response (`CreatedMember.emailSent` tells the frontend which happened)
 - Frontend: Next.js + React + `react-flow`, in a **separate repo** (`Synthea_Scholar_Frontend`), not this one — built out through Phase 8 and substantially extended since (see plan doc's later sections)
 
 ## Commands
