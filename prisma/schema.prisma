@@ -417,13 +417,34 @@ model AuditRun {
   number             Int // per-org sequential display number ("Audit #27") -- count()+1 at creation
   scope              String // "all" | "documents"
   documentIds        String[] // the user's input when scope="documents"; empty when "all"
-  types              String[] // subset of ["contradictions","gaps"]
+  types              String[] // subset of ["contradictions","gaps","outdated"]
   documentCount      Int
   claimCount         Int
   contradictionCount Int
   gapCount           Int
   contradictionIds   String[] // snapshot -- which Contradiction rows were included
   gapSynthesisIds    String[] // snapshot -- which gap-flagged Synthesis rows were included
+  // "outdated" = a document whose own stated "Effective [date]" is older than
+  // OUTDATED_DOCUMENT_THRESHOLD_DAYS (audit-runs.service.ts) -- self-referential staleness
+  // only, never a comparison against another document, so the app never asserts which of two
+  // conflicting documents is "correct" (same boundary Contradiction's Recommended Action
+  // template respects).
+  outdatedCount      Int      @default(0)
+  outdatedDocumentIds String[] // snapshot -- which Document rows were flagged outdated
+  // Snapshot of { findingTitle, synthesisIds }[] -- gap-flagged Synthesis rows asking the same
+  // (normalized) question are grouped into one finding with an LLM-synthesized headline,
+  // generated once at creation time (same call as executiveSummary, no extra LLM pass) and
+  // persisted here so re-viewing this run always shows the same titles rather than re-querying
+  // a non-deterministic model. Nullable: runs created before this field existed have no
+  // grouping to backfill -- getById() falls back to one ungrouped finding per gap for those.
+  gapFindingGroups   Json?
+  // Snapshot of the org-wide Knowledge Health Score's weighted-factor breakdown at creation
+  // time (DashboardService.computeHealthScoreBreakdown's output) -- makes the headline score
+  // defensible ("how did you get 57%?") instead of an unexplained number. Snapshotted for the
+  // same reason healthScore itself is: a stable historical trend shouldn't shift retroactively
+  // as the org's data changes after the fact. Nullable: runs before this field existed have
+  // nothing to backfill.
+  healthScoreBreakdown Json?
   // Org-wide Knowledge Health Score at creation time (same formula as DashboardService),
   // regardless of this run's own scope -- lets Reports chart one consistent trend line.
   // Nullable: runs created before this field existed have no historical value to backfill.
