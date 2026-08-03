@@ -37,16 +37,52 @@ function isRawContradictionDecision(value: unknown): value is RawContradictionDe
 // models (e.g. a local Ollama model) sometimes ignore that and emit a placeholder entry per
 // pair examined instead, self-labeling it as a non-finding. Never trust that instruction was
 // followed -- same "re-check, don't trust" posture as suggestedSeverity/suggestedOwner below.
-// "no <adjective> contradiction" needs to tolerate any qualifier the model inserts (factual,
-// real, actual, genuine, direct, true...), not just "genuine" -- confirmed against real stored
-// rows that said "no factual contradiction" and slipped past a version of this pattern that
-// only special-cased "genuine".
+// "no <qualifier(s)> contradiction" needs to tolerate however many qualifier words the model
+// inserts (e.g. "no direct factual contradiction" has two, not just one) -- confirmed against
+// real stored rows with explanations like "not factually contradictory but... complementary",
+// "the claims are identical", and "Claim 4 is a restatement of Claim 3" that all slipped past
+// an earlier, narrower version of this pattern and got persisted as genuine contradictions.
+// Round 2, after seeing this pattern still slip through with an *honest* self-assessment the
+// model then ignored when deciding whether to include the entry at all -- e.g. an issueTitle
+// literally reading "No Direct Factual Conflict Found" or "Unrelated Policy Comparison", or an
+// explanation ending "...they do not contradict each other factually" / "...these appear
+// consistent". The model can articulate the right judgment in prose without acting on it
+// structurally (same failure shape as synthesis.service.ts's answer/agreement mismatch) --
+// this filter is the backstop for exactly that gap.
 const NO_CONTRADICTION_PATTERN =
-  /\bno (\w+ )?contradiction|not (a|an) (\w+ )?contradiction|do(es)? not (actually )?conflict|^n\/a$/i;
+  /\bno (\w+ ){0,3}(contradiction|conflict)( found)?\b|not (a|an) (\w+ ){0,3}contradiction\b|not (\w+ ){0,3}contradictory\b|do(es)?n?'?t? (\w+ ){0,2}(actually )?conflict|do(es)? not (\w+ ){0,2}contradict\b|not (\w+ ){0,2}conflicting\b|^n\/a$|\b(identical|restatement|complementary|unrelated)\b|\bexact same\b|\bappears? (to be )?consistent\b/i;
 
 function isSelfReportedNonContradiction(raw: RawContradictionDecision & Record<string, unknown>): boolean {
   const issueTitle = typeof raw.issueTitle === 'string' ? raw.issueTitle : '';
   return NO_CONTRADICTION_PATTERN.test(issueTitle) || NO_CONTRADICTION_PATTERN.test(raw.explanation);
+}
+
+// Deterministic, LLM-independent backstop: two claims with the same text (modulo whitespace/
+// case) can never be a genuine contradiction -- they're the same fact, most often extracted
+// twice because of chunk overlap or the extractor repeating itself within one completion (see
+// extraction.service.ts). Skip the LLM comparison entirely for these pairs rather than relying
+// on it to notice and self-report; confirmed against real stored rows where the model instead
+// invented a contradiction between two word-for-word identical claims.
+function isIdenticalText(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+// A second deterministic backstop, broader than isIdenticalText: when one claim's text is a
+// verbatim substring of the other's (a full sentence vs. a fragment of that same sentence),
+// the shorter one adds no information the longer one doesn't already contain -- there is no
+// value it could possibly conflict on. Confirmed root cause: chunk overlap plus inconsistent
+// sentence segmentation caused one sentence (e.g. a bereavement-leave clause) to be extracted
+// as both a complete claim and several partial fragments, and every pairwise combination of
+// those fragments was independently flagged as a "scope discrepancy" contradiction. A 20-char
+// floor avoids this swallowing two short, genuinely distinct claims that merely share a
+// common word or two.
+const SUBSET_TEXT_MIN_LENGTH = 20;
+
+function isSubsetText(a: string, b: string): boolean {
+  const normA = a.trim().toLowerCase();
+  const normB = b.trim().toLowerCase();
+  if (normA.length < SUBSET_TEXT_MIN_LENGTH || normB.length < SUBSET_TEXT_MIN_LENGTH) return false;
+  return normA.includes(normB) || normB.includes(normA);
 }
 
 interface ContradictionDecision extends RawContradictionDecision {
@@ -111,7 +147,14 @@ export class ContradictionService {
     for (const decision of decisions) {
       const claimA = claims[decision.claimAIndex];
       const claimB = claims[decision.claimBIndex];
-      if (!claimA || !claimB || claimA.id === claimB.id) continue;
+      if (
+        !claimA ||
+        !claimB ||
+        claimA.id === claimB.id ||
+        isIdenticalText(claimA.text, claimB.text) ||
+        isSubsetText(claimA.text, claimB.text)
+      )
+        continue;
       if (await this.createContradictionIfNew(conceptId, claimA.id, claimB.id, decision, organizationId)) {
         created++;
       }

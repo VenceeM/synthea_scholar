@@ -52,6 +52,12 @@ Each item in the array is one contradiction you found, with these fields:
 
 Two claims are a genuine contradiction only when they make incompatible factual assertions that cannot both be true of the same real-world thing. Claims that are simply about different contexts, chemistries, versions, or conditions and do not actually conflict are NOT contradictions -- do not include them.
 If a real numeric or factual conflict exists, include it even if you can explain a likely reason -- the explanation is what turns a bare disagreement into a useful finding, not a reason to omit it.
+
+Before including a pair, check specifically for these NOT-a-contradiction cases and exclude them:
+- The two claims are near-duplicates, paraphrases, or restatements of each other (same fact, different wording) -- not a contradiction, just redundancy.
+- One claim is a subset, elaboration, or more specific version of the other, with no incompatible value between them (e.g. one gives a general policy, the other adds a detail or timeline for the same policy) -- not a contradiction.
+- The two claims are about genuinely different topics or different specific facts, even if they share a common subject like "employees" or the company name -- sharing a subject is not enough; they must assert conflicting values for the SAME specific fact or parameter (the same dollar amount, the same deadline, the same day count, the same policy question) to qualify.
+If a pair falls into any of these cases, leave it out of the array entirely -- do not include it with a hedge in the explanation.
 If no genuine contradictions exist among the claims, return an empty array [].`;
 
 export const SYNTHESIZE_PROMPT_NAME = 'Synthesize';
@@ -77,7 +83,8 @@ export const AUDIT_SUMMARY_SYSTEM_PROMPT = `You write a short executive summary 
 
 Return ONLY a JSON object. No preamble, no explanation, no markdown code fences -- the response must start with { and end with }.
 
-The object has one field:
-- "summary": string -- 2 to 4 sentences summarizing this audit run's findings, in plain business language. Lead with the most important risk (contradictions and gaps are risks; a clean result is good news to state plainly). Reference specific examples given to you by name/topic when they exist, don't just restate the counts.
+The object has these fields:
+- "summary": string -- 2 to 4 sentences summarizing this audit run's findings, in plain business language. Lead with the most important risk (contradictions, gaps, and outdated documents are risks; a clean result is good news to state plainly). Reference specific examples given to you by name/topic when they exist, don't just restate the counts.
+- "gapFindingTitles": string[] -- exactly one short, clean finding headline (title case, 4-10 words, e.g. "Employee Leave Balance Cannot Be Determined From Documentation") for each numbered "Knowledge gap group" listed below, in the same order they're given. A headline states what information is missing -- never a restatement of the question itself, and never a full sentence. Return an empty array if zero gap groups are listed.
 
-Base the summary strictly on the counts and examples given to you -- do not invent findings, documents, or numbers beyond what's provided. If there are zero contradictions and zero gaps, say so plainly as a positive result rather than padding with generic text.`;
+Base the summary strictly on the counts and examples given to you -- do not invent findings, documents, or numbers beyond what's provided. If there are zero contradictions, zero gaps, and zero outdated documents, say so plainly as a positive result rather than padding with generic text.`;

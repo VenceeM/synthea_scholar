@@ -1,5 +1,5 @@
 import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { AuditRun } from '@prisma/client';
+import type { AuditRun, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TENANT_PRISMA } from '../prisma/prisma.module';
 import type { TenantPrismaClient } from '../prisma/prisma.module';
@@ -8,13 +8,25 @@ import { ContradictionsService, ContradictionSummary } from '../contradictions/c
 import { SynthesisService, GapEntryResponse } from '../synthesis/synthesis.service';
 import { LlmService } from '../extraction/llm/llm.service';
 import { PromptService } from '../extraction/prompts/prompt.service';
-import { DashboardService } from '../dashboard/dashboard.service';
+import { DashboardService, HealthScoreFactor } from '../dashboard/dashboard.service';
 import { AUDIT_SUMMARY_PROMPT_NAME, AUDIT_SUMMARY_SYSTEM_PROMPT } from '../extraction/prompts/prompt-texts';
 import { stripCodeFences } from '../extraction/parsing.util';
 import { CreateAuditRunDto } from './dto/create-audit-run.dto';
 
-const DEFAULT_TYPES = ['contradictions', 'gaps'] as const;
+const DEFAULT_TYPES = ['contradictions', 'gaps', 'outdated'] as const;
 const EXAMPLE_CAP = 10;
+
+// A document is flagged "outdated" purely against its OWN stated "Effective [date]" header
+// (e.g. "Effective 2026-01-01") -- never by comparing it to another, newer document. That
+// distinction matters: the project's hard rule against asserting which of two conflicting
+// claims is "correct" applies here too, even though this heuristic isn't LLM-based -- picking
+// the newer of two conflicting documents as "right" would be exactly that kind of assertion.
+// 180 days (~6 months) is a business default for HR/policy content, not empirically tuned --
+// same "confirmed against real data, revisit if it looks off" posture as the concept-merge
+// distance thresholds in concept-resolution.service.ts.
+const OUTDATED_DOCUMENT_THRESHOLD_DAYS = 180;
+const EFFECTIVE_DATE_PATTERN = /Effective\s+(\d{4}-\d{2}-\d{2})/i;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 // Same bands as Executive Dashboard's healthTone (src/app/executive-dashboard/page.tsx),
 // mirrored here so "Risk Level" filtering means the same thing it displays as elsewhere.
@@ -29,6 +41,13 @@ type AuditRunRow = AuditRun & { createdBy: CreatedBy };
 
 const CREATED_BY_SELECT = { select: { email: true, department: true, team: true } } as const;
 
+export interface OutdatedDocumentSummary {
+  id: string;
+  title: string;
+  effectiveDate: string; // ISO date (YYYY-MM-DD), as stated in the document itself
+  daysSinceEffective: number;
+}
+
 export interface AuditRunSummary {
   id: string;
   number: number;
@@ -39,6 +58,7 @@ export interface AuditRunSummary {
   claimCount: number;
   contradictionCount: number;
   gapCount: number;
+  outdatedCount: number;
   healthScore: number | null;
   createdByEmail: string | null;
   department: string | null;
@@ -46,10 +66,47 @@ export interface AuditRunSummary {
   createdAt: Date;
 }
 
+// Gap-flagged Synthesis rows asking the same (normalized) question are consolidated into one
+// GapFindingGroup rather than listed once per occurrence -- a client asking "how many leave do
+// I have?" three times should read as one finding, not three identical report entries. Extends
+// GapEntryResponse (using the most recent occurrence's full detail: citations, contradictions,
+// etc.) plus a synthesized headline and how many times it was actually asked.
+export interface GapFindingGroup extends GapEntryResponse {
+  findingTitle: string;
+  occurrenceCount: number;
+}
+
+interface StoredGapFindingGroup {
+  findingTitle: string;
+  synthesisIds: string[];
+}
+
 export interface AuditRunDetail extends AuditRunSummary {
   executiveSummary: string | null;
   contradictions: ContradictionSummary[];
-  gaps: GapEntryResponse[];
+  gaps: GapFindingGroup[];
+  outdatedDocuments: OutdatedDocumentSummary[];
+  healthScoreBreakdown: HealthScoreFactor[];
+}
+
+function normalizeQuestion(question: string): string {
+  return question.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[?.!]+$/, '');
+}
+
+// Groups already-fetched gaps (expected newest-first, matching SynthesisService.listGapsByIds'
+// ordering) by normalized question text. Each group is itself newest-first, so group[0] is the
+// most recent occurrence -- used as the representative for citations/claims, on the same "live
+// re-check, prefer freshest" convention as elsewhere. Groups are ordered by their own most
+// recent occurrence, descending.
+function groupGapsByQuestion(gaps: GapEntryResponse[]): GapEntryResponse[][] {
+  const byKey = new Map<string, GapEntryResponse[]>();
+  for (const gap of gaps) {
+    const key = normalizeQuestion(gap.question);
+    const list = byKey.get(key) ?? [];
+    list.push(gap);
+    byKey.set(key, list);
+  }
+  return [...byKey.values()].sort((a, b) => new Date(b[0].createdAt).getTime() - new Date(a[0].createdAt).getTime());
 }
 
 export interface AuditTrendPoint {
@@ -94,17 +151,28 @@ export class AuditRunsService {
     const gapSynthesisIds = types.includes('gaps')
       ? await this.resolveGapIds(dto.scope, resolvedDocumentIds, organizationId)
       : [];
+    const outdatedDocuments = types.includes('outdated')
+      ? await this.resolveOutdatedDocuments(resolvedDocumentIds, organizationId)
+      : [];
 
     const [contradictionDetails, gapDetails] = await Promise.all([
       this.contradictions.listByIds(contradictionIds, organizationId, canSeePrivate),
       this.synthesis.listGapsByIds(gapSynthesisIds, organizationId, canSeePrivate),
     ]);
+    const gapGroups = groupGapsByQuestion(gapDetails);
 
-    const executiveSummary = await this.generateExecutiveSummary(documentCount, claimCount, contradictionDetails, gapDetails);
+    const { summary: executiveSummary, gapFindingTitles } = await this.generateExecutiveSummary(
+      documentCount,
+      claimCount,
+      contradictionDetails,
+      gapGroups,
+      outdatedDocuments,
+    );
+    const { display: gapFindingGroups, stored: storedGapFindingGroups } = this.buildGapFindingGroups(gapGroups, gapFindingTitles);
 
     // Org-wide snapshot, independent of this run's own scope -- see schema comment on
     // AuditRun.healthScore: keeps the Knowledge Health trend tracking one consistent number.
-    const { healthScore } = await this.dashboard.getStats(organizationId, canSeePrivate);
+    const { healthScore, healthScoreBreakdown } = await this.dashboard.getStats(organizationId, canSeePrivate);
 
     const number = (await this.tenantPrisma.auditRun.count({ where: { organizationId } })) + 1;
 
@@ -118,9 +186,15 @@ export class AuditRunsService {
         documentCount,
         claimCount,
         contradictionCount: contradictionIds.length,
-        gapCount: gapSynthesisIds.length,
+        // Distinct-question count, not raw occurrence count -- the same question asked N times
+        // is one finding, matching what gapFindingGroups actually shows.
+        gapCount: gapFindingGroups.length,
+        outdatedCount: outdatedDocuments.length,
         contradictionIds,
         gapSynthesisIds,
+        outdatedDocumentIds: outdatedDocuments.map((d) => d.id),
+        gapFindingGroups: storedGapFindingGroups satisfies StoredGapFindingGroup[] as unknown as Prisma.InputJsonValue,
+        healthScoreBreakdown: healthScoreBreakdown satisfies HealthScoreFactor[] as unknown as Prisma.InputJsonValue,
         healthScore,
         executiveSummary,
         createdByUserId: userId,
@@ -128,7 +202,7 @@ export class AuditRunsService {
       include: { createdBy: CREATED_BY_SELECT },
     });
 
-    return this.toDetail(run, contradictionDetails, gapDetails);
+    return this.toDetail(run, contradictionDetails, gapFindingGroups, outdatedDocuments, healthScoreBreakdown);
   }
 
   async list(
@@ -177,11 +251,12 @@ export class AuditRunsService {
       include: { createdBy: CREATED_BY_SELECT },
     });
     if (!run) throw new NotFoundException('Audit run not found');
-    const [contradictionDetails, gapDetails] = await Promise.all([
+    const [contradictionDetails, gapFindingGroups, outdatedDocuments] = await Promise.all([
       this.contradictions.listByIds(run.contradictionIds, organizationId, canSeePrivate),
-      this.synthesis.listGapsByIds(run.gapSynthesisIds, organizationId, canSeePrivate),
+      this.hydrateGapFindingGroups(run.gapFindingGroups, run.gapSynthesisIds, organizationId, canSeePrivate),
+      this.hydrateOutdatedDocuments(run.outdatedDocumentIds, organizationId),
     ]);
-    return this.toDetail(run, contradictionDetails, gapDetails);
+    return this.toDetail(run, contradictionDetails, gapFindingGroups, outdatedDocuments, parseHealthScoreBreakdown(run.healthScoreBreakdown));
   }
 
   /**
@@ -255,6 +330,46 @@ export class AuditRunsService {
     return gapRows.filter((r) => r.citedClaims.some((id) => scopeSet.has(docIdByClaim.get(id) ?? ''))).map((r) => r.id);
   }
 
+  // Directly document-based (unlike contradictions/gaps), so resolvedDocumentIds alone is
+  // already the correct scope -- no separate scope="all" branch needed. Filters to documents
+  // past OUTDATED_DOCUMENT_THRESHOLD_DAYS; a document with no parseable "Effective" date is
+  // silently skipped rather than flagged, since there's nothing to compare against (absence of
+  // a stated date is not evidence of staleness).
+  private async resolveOutdatedDocuments(resolvedDocumentIds: string[], organizationId: string): Promise<OutdatedDocumentSummary[]> {
+    const all = await this.hydrateOutdatedDocuments(resolvedDocumentIds, organizationId);
+    return all.filter((d) => d.daysSinceEffective >= OUTDATED_DOCUMENT_THRESHOLD_DAYS);
+  }
+
+  // Recomputes daysSinceEffective relative to now rather than freezing it at audit-creation
+  // time -- same "live re-check" convention as citation privacy/contradiction severity
+  // elsewhere. Age only increases, so a document already past the threshold can never drop
+  // back below it; this only needs to re-derive the display value and tolerate a document
+  // having since been deleted (findMany simply returns fewer rows, same as contradictions'
+  // "claim since deleted" tolerance).
+  private async hydrateOutdatedDocuments(documentIds: string[], organizationId: string): Promise<OutdatedDocumentSummary[]> {
+    if (documentIds.length === 0) return [];
+    const documents = await this.tenantPrisma.document.findMany({
+      where: { id: { in: documentIds }, organizationId },
+      select: { id: true, title: true, metadata: true },
+    });
+    const now = Date.now();
+    const results: OutdatedDocumentSummary[] = [];
+    for (const doc of documents) {
+      const rawText = (doc.metadata as { rawText?: string } | null)?.rawText ?? '';
+      const match = rawText.match(EFFECTIVE_DATE_PATTERN);
+      if (!match) continue;
+      const effectiveDate = new Date(match[1]);
+      if (Number.isNaN(effectiveDate.getTime())) continue;
+      results.push({
+        id: doc.id,
+        title: doc.title,
+        effectiveDate: match[1],
+        daysSinceEffective: Math.floor((now - effectiveDate.getTime()) / MS_PER_DAY),
+      });
+    }
+    return results.sort((a, b) => b.daysSinceEffective - a.daysSinceEffective);
+  }
+
   private async claimDocumentMap(claimIds: string[]): Promise<Map<string, string>> {
     if (claimIds.length === 0) return new Map();
     const claims = await this.prisma.claim.findMany({
@@ -264,13 +379,17 @@ export class AuditRunsService {
     return new Map(claims.map((c) => [c.id, c.chunk.documentId]));
   }
 
+  // Also generates the gap finding headlines in this same call (no extra LLM pass) -- see
+  // buildGapFindingGroups for the deterministic fallback applied per-group when the model
+  // omits an entry, returns the wrong count, or the call fails outright.
   private async generateExecutiveSummary(
     documentCount: number,
     claimCount: number,
     contradictions: ContradictionSummary[],
-    gaps: GapEntryResponse[],
-  ): Promise<string> {
-    const fallback = `Audited ${documentCount} document(s) and ${claimCount} claim(s). Found ${contradictions.length} open contradiction(s) and ${gaps.length} knowledge gap(s).`;
+    gapGroups: GapEntryResponse[][],
+    outdatedDocuments: OutdatedDocumentSummary[],
+  ): Promise<{ summary: string; gapFindingTitles: string[] }> {
+    const fallbackSummary = `Audited ${documentCount} document(s) and ${claimCount} claim(s). Found ${contradictions.length} open contradiction(s), ${gapGroups.length} knowledge gap finding(s), and ${outdatedDocuments.length} outdated document(s).`;
     try {
       const systemPrompt = await this.prompts.getOrCreate(AUDIT_SUMMARY_PROMPT_NAME, AUDIT_SUMMARY_SYSTEM_PROMPT);
       const contradictionExamples =
@@ -278,23 +397,95 @@ export class AuditRunsService {
           .slice(0, EXAMPLE_CAP)
           .map((c) => `- ${c.concept?.name ?? 'unknown concept'}: "${c.claimA?.text ?? ''}" vs "${c.claimB?.text ?? ''}"`)
           .join('\n') || '(none)';
-      const gapExamples = gaps.slice(0, EXAMPLE_CAP).map((g) => `- ${g.question}`).join('\n') || '(none)';
+      const cappedGapGroups = gapGroups.slice(0, EXAMPLE_CAP);
+      const gapGroupLines =
+        cappedGapGroups
+          .map(
+            (group, i) =>
+              `${i}. "${group[0].question}" (asked ${group.length} time${group.length > 1 ? 's' : ''}) -- gap: ${group[0].gaps || '(no detail)'}`,
+          )
+          .join('\n') || '(none)';
+      const outdatedExamples =
+        outdatedDocuments
+          .slice(0, EXAMPLE_CAP)
+          .map((d) => `- "${d.title}" (effective ${d.effectiveDate}, ${d.daysSinceEffective} days ago)`)
+          .join('\n') || '(none)';
       const userMessage = `Documents in scope: ${documentCount}
 Claims in scope: ${claimCount}
 
 Open contradictions: ${contradictions.length}${contradictions.length > EXAMPLE_CAP ? ` (showing first ${EXAMPLE_CAP})` : ''}
 ${contradictionExamples}
 
-Knowledge gaps: ${gaps.length}${gaps.length > EXAMPLE_CAP ? ` (showing first ${EXAMPLE_CAP})` : ''}
-${gapExamples}`;
+Knowledge gap groups: ${gapGroups.length}${gapGroups.length > EXAMPLE_CAP ? ` (showing first ${EXAMPLE_CAP})` : ''}
+${gapGroupLines}
+
+Outdated documents (past their stated effective date by more than ${OUTDATED_DOCUMENT_THRESHOLD_DAYS} days): ${outdatedDocuments.length}${outdatedDocuments.length > EXAMPLE_CAP ? ` (showing first ${EXAMPLE_CAP})` : ''}
+${outdatedExamples}`;
 
       const raw = await this.llm.complete(systemPrompt, userMessage);
-      const parsed = JSON.parse(stripCodeFences(raw)) as { summary?: unknown };
-      return typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary : fallback;
+      const parsed = JSON.parse(stripCodeFences(raw)) as { summary?: unknown; gapFindingTitles?: unknown };
+      const summary = typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary : fallbackSummary;
+      const gapFindingTitles = Array.isArray(parsed.gapFindingTitles)
+        ? parsed.gapFindingTitles.filter((t): t is string => typeof t === 'string')
+        : [];
+      return { summary, gapFindingTitles };
     } catch (err) {
       this.logger.warn(`Audit summary LLM call failed: ${(err as Error).message}`);
-      return fallback;
+      return { summary: fallbackSummary, gapFindingTitles: [] };
     }
+  }
+
+  // Zips each group's most recent occurrence with its LLM-synthesized title, falling back to
+  // the group's own "gaps" text (never invented, always truthful even if less polished) when
+  // the model omitted that index, returned a non-string, or the whole call failed -- same
+  // "never trust the model's own count-following, always index-check" posture used throughout
+  // this pipeline (see contradiction.service.ts, synthesis.service.ts). Also returns the
+  // storage-shaped snapshot (title + every occurrence's id) to persist on the AuditRun row.
+  private buildGapFindingGroups(
+    gapGroups: GapEntryResponse[][],
+    titles: string[],
+  ): { display: GapFindingGroup[]; stored: StoredGapFindingGroup[] } {
+    const display: GapFindingGroup[] = [];
+    const stored: StoredGapFindingGroup[] = [];
+    gapGroups.forEach((group, i) => {
+      const representative = group[0];
+      const findingTitle = titles[i]?.trim() || representative.gaps || representative.question;
+      display.push({ ...representative, findingTitle, occurrenceCount: group.length });
+      stored.push({ findingTitle, synthesisIds: group.map((g) => g.id) });
+    });
+    return { display, stored };
+  }
+
+  // getById()'s counterpart to buildGapFindingGroups -- reads the persisted snapshot (titles
+  // generated once at creation time, never re-queried from the model on every view) and
+  // re-hydrates each group's representative with live claim/citation/privacy data via the
+  // existing batched listGapsByIds, same "live re-check" convention as contradictions/citations
+  // elsewhere. Runs created before this field existed have gapFindingGroups=null; falls back to
+  // one ungrouped, untitled finding per occurrence rather than losing the data entirely.
+  private async hydrateGapFindingGroups(
+    stored: unknown,
+    gapSynthesisIds: string[],
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<GapFindingGroup[]> {
+    const allGaps = await this.synthesis.listGapsByIds(gapSynthesisIds, organizationId, canSeePrivate);
+    const gapsById = new Map(allGaps.map((g) => [g.id, g]));
+
+    const groups = Array.isArray(stored) ? (stored as StoredGapFindingGroup[]) : null;
+    if (!groups) {
+      return allGaps.map((g) => ({ ...g, findingTitle: g.question, occurrenceCount: 1 }));
+    }
+
+    const result: GapFindingGroup[] = [];
+    for (const group of groups) {
+      // The representative (most recent occurrence) may itself have been deleted/gone private
+      // since this run was created -- fall back to the next-available occurrence in the group,
+      // same tolerance as a contradiction whose claim has since vanished.
+      const available = group.synthesisIds.map((id) => gapsById.get(id)).filter((g): g is GapEntryResponse => Boolean(g));
+      if (available.length === 0) continue;
+      result.push({ ...available[0], findingTitle: group.findingTitle, occurrenceCount: group.synthesisIds.length });
+    }
+    return result;
   }
 
   private toSummary(run: AuditRunRow): AuditRunSummary {
@@ -308,6 +499,7 @@ ${gapExamples}`;
       claimCount: run.claimCount,
       contradictionCount: run.contradictionCount,
       gapCount: run.gapCount,
+      outdatedCount: run.outdatedCount,
       healthScore: run.healthScore,
       createdByEmail: run.createdBy?.email ?? null,
       department: run.createdBy?.department ?? null,
@@ -316,7 +508,20 @@ ${gapExamples}`;
     };
   }
 
-  private toDetail(run: AuditRunRow, contradictions: ContradictionSummary[], gaps: GapEntryResponse[]): AuditRunDetail {
-    return { ...this.toSummary(run), executiveSummary: run.executiveSummary, contradictions, gaps };
+  private toDetail(
+    run: AuditRunRow,
+    contradictions: ContradictionSummary[],
+    gaps: GapFindingGroup[],
+    outdatedDocuments: OutdatedDocumentSummary[],
+    healthScoreBreakdown: HealthScoreFactor[],
+  ): AuditRunDetail {
+    return { ...this.toSummary(run), executiveSummary: run.executiveSummary, contradictions, gaps, outdatedDocuments, healthScoreBreakdown };
   }
+}
+
+// Runs created before this field existed have healthScoreBreakdown=null -- fall back to an
+// empty breakdown (the UI shows just the headline score with no explanatory table) rather than
+// fabricating factor values that were never actually computed for that historical run.
+function parseHealthScoreBreakdown(stored: unknown): HealthScoreFactor[] {
+  return Array.isArray(stored) ? (stored as HealthScoreFactor[]) : [];
 }
