@@ -64,18 +64,18 @@ model Prompt {
 }
 
 model Task {
-  id         String      @id @default(cuid())
-  type       String // pipeline stage name, e.g. "ParseDocument"
-  status     String      @default("pending") // pending, running, completed, failed
-  input      Json?
-  output     Json?
-  workerId   String?
-  worker     Worker?     @relation(fields: [workerId], references: [id])
-  scheduleId String?
-  schedule   Schedule?   @relation(fields: [scheduleId], references: [id])
-  executions Execution[]
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
+  id             String      @id @default(cuid())
+  type           String // pipeline stage name, e.g. "ParseDocument"
+  status         String      @default("pending") // pending, running, completed, failed
+  input          Json?
+  output         Json?
+  workerId       String?
+  worker         Worker?     @relation(fields: [workerId], references: [id])
+  scheduleId     String?
+  schedule       Schedule?   @relation(fields: [scheduleId], references: [id])
+  executions     Execution[]
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
   // Added for the Audit Report feature -- nullable/additive, not backfilled. Tasks created
   // before this migration won't carry these and won't appear in the audit trail.
   documentId     String?
@@ -155,44 +155,47 @@ model Log {
 // Phase 9: tenant boundary. Chunk/Claim/ConceptClaim deliberately have no
 // organizationId of their own -- they inherit tenancy through Document/Concept.
 model Organization {
-  id             String          @id @default(cuid())
-  name           String
-  slug           String          @unique // for subdomains/API routing if needed later
-  plan           String          @default("free") // free, pro, enterprise -- ties to future billing
-  users          User[]
-  documents      Document[]
-  concepts       Concept[]
-  relationships  Relationship[]
-  contradictions Contradiction[]
-  syntheses      Synthesis[]
-  apiKeys        ApiKey[]
-  auditRuns      AuditRun[]
-  knowledgeGaps  KnowledgeGap[]
-  createdAt      DateTime        @default(now())
+  id                 String              @id @default(cuid())
+  name               String
+  slug               String              @unique // for subdomains/API routing if needed later
+  plan               String              @default("free") // free, pro, enterprise -- ties to future billing
+  users              User[]
+  documents          Document[]
+  concepts           Concept[]
+  relationships      Relationship[]
+  contradictions     Contradiction[]
+  syntheses          Synthesis[]
+  queryConversations QueryConversation[]
+  apiKeys            ApiKey[]
+  auditRuns          AuditRun[]
+  knowledgeGaps      KnowledgeGap[]
+  createdAt          DateTime            @default(now())
   // Curated lists shown as dropdowns everywhere a department/team is picked (member profile,
   // Add Member, Reports filters, Contradiction "Domain"). Editable only by the org's primary
   // owner (see AuthService.updateDepartmentsTeams) -- everyone else just reads them.
-  departments    String[]        @default([])
-  teams          String[]        @default([])
+  departments        String[]            @default([])
+  teams              String[]            @default([])
 }
 
 model User {
-  id             String         @id @default(cuid())
-  organizationId String
-  organization   Organization   @relation(fields: [organizationId], references: [id])
-  email          String         @unique
-  passwordHash   String
-  role           String         @default("owner") // role within the organization: owner/member
-  department     String? // lightweight free-text grouping, for Reports filtering -- not a managed entity
-  team           String?
-  createdApiKeys ApiKey[]       @relation("ApiKeyCreatedBy")
-  refreshTokens  RefreshToken[]
-  syntheses      Synthesis[]
-  auditRuns      AuditRun[]
-  uploadedDocuments Document[]
-  createdAt      DateTime       @default(now())
-  disabledAt     DateTime? // set by an owner deactivating a member; null means active. Blocks login only -- see auth.service.ts
-  isPrimaryOwner Boolean        @default(false) // the org's original/founding owner -- other owners can demote each other but never this one. Set only at org creation (seed.ts), never by promote/demote.
+  id                     String              @id @default(cuid())
+  organizationId         String
+  organization           Organization        @relation(fields: [organizationId], references: [id])
+  email                  String              @unique
+  passwordHash           String
+  role                   String              @default("owner") // role within the organization: owner/member
+  department             String? // lightweight free-text grouping, for Reports filtering -- not a managed entity
+  team                   String?
+  createdApiKeys         ApiKey[]            @relation("ApiKeyCreatedBy")
+  refreshTokens          RefreshToken[]
+  syntheses              Synthesis[]
+  queryConversations     QueryConversation[]
+  auditRuns              AuditRun[]
+  uploadedDocuments      Document[]
+  createdAt              DateTime            @default(now())
+  disabledAt             DateTime? // set by an owner deactivating a member; null means active. Blocks login only -- see auth.service.ts
+  isPrimaryOwner         Boolean             @default(false) // the org's original/founding owner -- other owners can demote each other but never this one. Set only at org creation (seed.ts), never by promote/demote.
+  onboardingCompletedAt  DateTime? // null means the first-login product tour hasn't been shown/dismissed yet
   assignedContradictions Contradiction[] // Risks & Contradictions triage assignments -- see Contradiction.assignedUserId
 
   @@index([organizationId])
@@ -260,7 +263,7 @@ model Chunk {
   document   Document                     @relation(fields: [documentId], references: [id])
   content    String
   order      Int
-  embedding  Unsupported("vector(4096)")? // match embedding model dims -- currently qwen3-embedding:8b (local Ollama)
+  embedding  Unsupported("vector(1024)")? // match embedding model dims -- production default is Voyage voyage-4-lite (1024). Local Ollama dev (qwen3-embedding:8b, 4096 dims) uses a separate database -- see render.yaml / deployment notes; this migration is NOT meant to be applied to that shared dev database.
   claims     Claim[]
   createdAt  DateTime                     @default(now())
 }
@@ -285,7 +288,7 @@ model Concept {
   name           String
   aliases        String[]
   description    String?
-  embedding      Unsupported("vector(4096)")? // for embedding-similarity concept resolution -- qwen3-embedding:8b dims (local Ollama)
+  embedding      Unsupported("vector(1024)")? // for embedding-similarity concept resolution -- production default is Voyage voyage-4-lite (1024 dims)
   claims         ConceptClaim[]
   fromRelations  Relationship[]               @relation("FromConcept")
   toRelations    Relationship[]               @relation("ToConcept")
@@ -346,17 +349,38 @@ model Contradiction {
   @@index([organizationId])
 }
 
-model Synthesis {
+// Groups Synthesis rows into a chat thread for the Ask page's "New Chat" sidebar (like
+// Claude's conversation list) -- title is just the first question, truncated, set once at
+// creation and never regenerated (no extra LLM call for this). Always userId-scoped, same
+// "mine only" convention as Synthesis.userId/listHistory -- there is no owner cross-user view
+// of conversations, mirroring how "All history" is a deliberately separate flat route.
+model QueryConversation {
   id             String       @id @default(cuid())
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id])
+  userId         String
+  user           User         @relation(fields: [userId], references: [id])
+  title          String
+  syntheses      Synthesis[]
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId, userId])
+}
+
+model Synthesis {
+  id             String             @id @default(cuid())
+  organizationId String
+  organization   Organization       @relation(fields: [organizationId], references: [id])
   userId         String? // nullable: rows predating this column, or a since-deleted member (see AuthService.deleteMember)
-  user           User?        @relation(fields: [userId], references: [id])
+  user           User?              @relation(fields: [userId], references: [id])
+  conversationId String? // nullable to mirror userId's optionality -- a row with no userId has nothing to group into a per-user conversation and is already invisible to any per-user history query
+  conversation   QueryConversation? @relation(fields: [conversationId], references: [id])
   question       String
   answer         String
   gaps           Json?
   citedClaims    String[]
-  createdAt      DateTime     @default(now())
+  createdAt      DateTime           @default(now())
   knowledgeGap   KnowledgeGap?
 
   @@index([organizationId])

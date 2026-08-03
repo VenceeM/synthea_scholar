@@ -20,7 +20,8 @@
     "test:e2e": "jest --config ./test/jest-e2e.json --forceExit --runInBand",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "db:create-org": "tsx prisma/create-org.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
