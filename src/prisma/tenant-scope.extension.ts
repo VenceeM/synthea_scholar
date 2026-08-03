@@ -16,6 +16,7 @@ const TENANT_SCOPED_MODELS = new Set([
   'Task',
   'AuditRun',
   'KnowledgeGap',
+  'QueryConversation',
 ]);
 
 const FILTERED_OPS = new Set([
@@ -37,6 +38,20 @@ function hasOrgFilter(where: unknown): boolean {
   if (!where || typeof where !== 'object') return false;
   const w = where as Record<string, unknown>;
   if ('organizationId' in w) return true;
+  // Composite unique lookups (e.g. `@@unique([organizationId, name])`) are keyed by Prisma
+  // as `organizationId_name`, nesting the actual filter one level down -- e.g.
+  // `where: { organizationId_name: { organizationId, name } }`. Without this, such a query
+  // is correctly scoped but the top-level check above misses it and throws a false positive.
+  for (const [key, value] of Object.entries(w)) {
+    if (
+      key.split('_').includes('organizationId') &&
+      value &&
+      typeof value === 'object' &&
+      'organizationId' in (value as Record<string, unknown>)
+    ) {
+      return true;
+    }
+  }
   return (['AND', 'OR', 'NOT'] as const).some((key) => {
     const clause = w[key];
     if (Array.isArray(clause)) return clause.some(hasOrgFilter);

@@ -33,6 +33,22 @@ function isRawContradictionDecision(value: unknown): value is RawContradictionDe
   return typeof v.claimAIndex === 'number' && typeof v.claimBIndex === 'number' && typeof v.explanation === 'string';
 }
 
+// The prompt tells the model to return an empty array when nothing conflicts, but weaker
+// models (e.g. a local Ollama model) sometimes ignore that and emit a placeholder entry per
+// pair examined instead, self-labeling it as a non-finding. Never trust that instruction was
+// followed -- same "re-check, don't trust" posture as suggestedSeverity/suggestedOwner below.
+// "no <adjective> contradiction" needs to tolerate any qualifier the model inserts (factual,
+// real, actual, genuine, direct, true...), not just "genuine" -- confirmed against real stored
+// rows that said "no factual contradiction" and slipped past a version of this pattern that
+// only special-cased "genuine".
+const NO_CONTRADICTION_PATTERN =
+  /\bno (\w+ )?contradiction|not (a|an) (\w+ )?contradiction|do(es)? not (actually )?conflict|^n\/a$/i;
+
+function isSelfReportedNonContradiction(raw: RawContradictionDecision & Record<string, unknown>): boolean {
+  const issueTitle = typeof raw.issueTitle === 'string' ? raw.issueTitle : '';
+  return NO_CONTRADICTION_PATTERN.test(issueTitle) || NO_CONTRADICTION_PATTERN.test(raw.explanation);
+}
+
 interface ContradictionDecision extends RawContradictionDecision {
   issueTitle: string | null;
   businessImpact: string;
@@ -157,12 +173,25 @@ export class ContradictionService {
       const departmentsList = availableDepartments.length > 0 ? availableDepartments.join(', ') : '(none configured)';
       const userMessage = `Claims about "${conceptName}":\n${claimList}\n\nAvailable departments: ${departmentsList}`;
 
-      const raw = await this.llm.complete(systemPrompt, userMessage);
-      const parsed: unknown = JSON.parse(stripCodeFences(raw));
-      if (!Array.isArray(parsed)) return [];
-      return parsed
-        .filter(isRawContradictionDecision)
-        .map((d) => normalizeDecision(d as RawContradictionDecision & Record<string, unknown>, availableDepartments));
+      // Throws on malformed/non-array JSON so completeJson retries with a fresh completion --
+      // same "re-sample rather than fight the model's output shape" approach as claim extraction.
+      const rawDecisions = await this.llm.completeJson(systemPrompt, userMessage, (raw) => {
+        const parsed: unknown = JSON.parse(stripCodeFences(raw));
+        if (!Array.isArray(parsed)) throw new Error('Contradiction detection response was not a JSON array');
+        return parsed.filter(isRawContradictionDecision) as (RawContradictionDecision & Record<string, unknown>)[];
+      });
+      // A blank/whitespace-only explanation is dropped here too -- the project's hard rule is
+      // that every stored contradiction must include an attempted explanation, never just a
+      // bare flag. isRawContradictionDecision only checks explanation is a string, not that
+      // it's non-empty, so without this a decision like {claimAIndex, claimBIndex,
+      // explanation: ""} would otherwise pass through and get persisted.
+      const genuine = rawDecisions.filter((d) => !isSelfReportedNonContradiction(d) && d.explanation.trim().length > 0);
+      if (genuine.length < rawDecisions.length) {
+        this.logger.warn(
+          `Dropped ${rawDecisions.length - genuine.length} non-genuine decision(s) for concept "${conceptName}" -- self-reported non-contradiction or missing explanation.`,
+        );
+      }
+      return genuine.map((d) => normalizeDecision(d, availableDepartments));
     } catch (err) {
       this.logger.warn(`Contradiction comparison failed for concept "${conceptName}": ${(err as Error).message}`);
       return [];

@@ -51,4 +51,26 @@ export class LlmService implements LlmProvider {
     }
     throw lastError;
   }
+
+  // Weaker/local models occasionally return syntactically broken JSON for an otherwise-correct
+  // prompt (confirmed on gemma4-64k -- an unclosed nested array, mismatched braces) even though
+  // the same prompt succeeds on a retry. A grammar-constrained decoding mode (Ollama's
+  // `format: "json"`) was tried and reverted: it forces a top-level JSON *object*, which breaks
+  // every prompt whose schema is a top-level array (ExtractClaims, DetectContradictions) --
+  // confirmed by replay, one response wrapped the whole array as a string value inside a bogus
+  // object. Re-sampling the whole completion is shape-agnostic and doesn't fight the prompt.
+  async completeJson<T>(systemPrompt: string, userMessage: string, parse: (raw: string) => T, maxAttempts = 2): Promise<T> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const raw = await this.complete(systemPrompt, userMessage);
+      try {
+        return parse(raw);
+      } catch (err) {
+        lastError = err;
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`LLM JSON parse attempt ${attempt}/${maxAttempts} failed: ${message}`);
+      }
+    }
+    throw lastError;
+  }
 }

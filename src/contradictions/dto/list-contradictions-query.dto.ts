@@ -15,4 +15,8 @@ export class ListContradictionsQueryDto {
   @IsOptional()
   @IsString()
   assignedOwner?: string;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
 }

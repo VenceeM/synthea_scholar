@@ -84,10 +84,35 @@ export class ContradictionsService {
     status: string,
     organizationId: string,
     canSeePrivate: boolean,
-    filters: { severity?: string; assignedOwner?: string } = {},
+    filters: { severity?: string; assignedOwner?: string; search?: string } = {},
   ): Promise<ContradictionSummary[]> {
+    const search = filters.search?.trim();
+    // conceptId isn't a Prisma relation field on this model (see schema.prisma), so a concept
+    // name match has to be resolved to ids first rather than filtered as a nested relation
+    // clause -- {in: []} still matches nothing (not "no filter"), so this is safe to include
+    // unconditionally once search is set, even when no concept name matches.
+    const matchingConceptIds = search
+      ? (await this.tenantPrisma.concept.findMany({
+          where: { organizationId, name: { contains: search, mode: 'insensitive' } },
+          select: { id: true },
+        })).map((c) => c.id)
+      : [];
+
     const rows = await this.tenantPrisma.contradiction.findMany({
-      where: { status, organizationId, ...(filters.severity && { severity: filters.severity }), ...(filters.assignedOwner && { assignedOwner: filters.assignedOwner }) },
+      where: {
+        status,
+        organizationId,
+        ...(filters.severity && { severity: filters.severity }),
+        ...(filters.assignedOwner && { assignedOwner: filters.assignedOwner }),
+        ...(search && {
+          OR: [
+            { issueTitle: { contains: search, mode: 'insensitive' } },
+            { explanation: { contains: search, mode: 'insensitive' } },
+            { businessImpact: { contains: search, mode: 'insensitive' } },
+            { conceptId: { in: matchingConceptIds } },
+          ],
+        }),
+      },
       orderBy: { createdAt: 'desc' },
     });
     return this.rowsToSummaries(rows, organizationId, canSeePrivate);

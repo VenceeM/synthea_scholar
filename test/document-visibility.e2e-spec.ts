@@ -172,6 +172,10 @@ describe('Document visibility (e2e)', () => {
     // step below it, silently leaving the rest of this cleanup undone.
     await prisma.knowledgeGap.deleteMany({ where: { synthesisId: { in: synthesisIds } } });
     await prisma.synthesis.deleteMany({ where: { id: { in: synthesisIds } } });
+    // QueryConversation.userId is also a RESTRICT fk -- same reasoning as KnowledgeGap above,
+    // must go after Synthesis (a conversation can still have syntheses pointing at it) but
+    // before User, or deleting a test user who asked any query during the test throws here.
+    await prisma.queryConversation.deleteMany({ where: { userId: { in: cleanup.userIds } } });
     await prisma.apiKey.deleteMany({ where: { id: { in: cleanup.apiKeyIds } } });
     await prisma.claim.deleteMany({ where: { chunk: { documentId: { in: cleanup.documentIds } } } });
     await prisma.chunk.deleteMany({ where: { documentId: { in: cleanup.documentIds } } });

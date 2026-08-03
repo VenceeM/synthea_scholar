@@ -16,7 +16,9 @@ Do not infer claims that aren't actually stated in the text.
 
 Definitions, acronym expansions, and named framework/model components are factual claims too, even when phrased as an instruction or mnemonic rather than a plain declarative sentence. "Be H.o.T = Honest, Open, Trust" and "R in the REIGN model stands for Respect" should both be extracted the same way -- don't skip a definition just because it reads as advice.
 
-Policy rules, procedural requirements, and directives are factual claims too. A memo, manual, or policy document stating a rule is making a factual assertion about what is required or how something works, even when phrased as an instruction rather than a declarative sentence -- e.g. "Turn off lights when not in use" should be extracted as something like { "subject": "lights", "predicate": "must be turned off", "object": "when not in use" }, not skipped as "just an instruction." When a section lists multiple distinct rules (e.g. a bulleted list), extract each one as its own separate claim -- don't skip bullet points or collapse several distinct rules into one summary claim.`;
+Policy rules, procedural requirements, and directives are factual claims too. A memo, manual, or policy document stating a rule is making a factual assertion about what is required or how something works, even when phrased as an instruction rather than a declarative sentence -- e.g. "Turn off lights when not in use" should be extracted as something like { "subject": "lights", "predicate": "must be turned off", "object": "when not in use" }, not skipped as "just an instruction." When a section lists multiple distinct rules (e.g. a bulleted list), extract each one as its own separate claim -- don't skip bullet points or collapse several distinct rules into one summary claim.
+
+You are given the source document's title above the text. When a sentence refers to itself or its own scope using a generic/self-referential term -- "this document", "it", "the policy", a bare "exceptions" or "scope" heading, "the next scheduled review date" -- do not use that generic term as the subject. Use the specific document title instead (e.g. subject "Cloud Storage & Data Handling Policy", not subject "document"). Two unrelated policies both saying "this document applies to all employees" or "exceptions must be approved by the department lead" are NOT the same claim and must not end up with the same generic subject -- a generic subject here causes unrelated documents' boilerplate to be wrongly treated as comparable facts about the same thing later in the pipeline.`;
 
 export const RESOLVE_CONCEPT_PROMPT_NAME = 'ResolveConcept';
 
@@ -28,6 +30,8 @@ The object has these fields:
 - "same": boolean -- true only if you are confident the new mention and the existing concept refer to the same underlying thing (e.g. "MPPT" and "maximum power point tracker" are the same; "PV voltage" and "battery voltage" are NOT the same even though both are voltages)
 - "matchedName": string or null -- if same is true, the name of the existing candidate concept it matches (must be one of the candidate names given)
 - "canonicalName": string or null -- if same is true, the best canonical name to use going forward (usually the existing concept's name, unless the new mention is clearly more standard)
+
+You are given the source document each mention came from. A generic or self-referential term -- "document", "exceptions", "scope", "it", "policy", "review date" -- matching an existing concept's name verbatim is NOT automatically the same thing: two different documents can each use the word "document" to refer to themselves, and two unrelated policies can each have their own "exceptions" clause. Only answer true if the mentions plausibly refer to the same specific real-world policy, entity, or idea -- not merely the same generic word reused across different documents.
 
 When in doubt, answer false. It is better to keep two distinct concepts separate than to incorrectly merge them.`;
 
@@ -62,6 +66,8 @@ The object has these fields:
 - "disagreement": string -- where the provided claims conflict (reference any listed contradictions). Empty string if none.
 - "gaps": string -- what aspects of the question the provided claims do NOT address. Empty string if the claims fully answer the question.
 - "citationIndices": number[] -- the indices (from the numbered claim list) of every claim you actually relied on to write the answer. Do not include indices you did not use, and never invent an index beyond the list given.
+
+These fields must not contradict each other. If "agreement" describes specific facts drawn from the claims, "answer" must state those same facts directly -- do not write in "answer" that no information was found when "agreement" demonstrates otherwise. Only say the claims are insufficient in "answer" when "agreement" is also empty and "gaps" explains what's missing.
 
 If the provided claims are insufficient to answer the question, say so plainly in "answer" -- never fall back on outside knowledge to fill the gap.`;
 

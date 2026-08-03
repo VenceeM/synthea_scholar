@@ -1,15 +1,25 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { TENANT_PRISMA } from '../../prisma/prisma.module';
+import type { TenantPrismaClient } from '../../prisma/prisma.module';
 
 /**
  * Thin wrapper around the framework's Task/Execution/ToolCall/Log models so pipeline
  * stages don't reimplement this bookkeeping. Log metadata must stay free of secrets/raw
  * payloads (Phase 2 logging discipline) -- callers pass already-sanitized metadata.
+ *
+ * Execution/ToolCall/Log/Tool have no organizationId column of their own -- they inherit
+ * tenancy through Task, same as Chunk/Claim inherit through Document -- so the plain client
+ * is correct for those. Task itself IS tenant-scoped, so completeExecution/failExecution take
+ * organizationId explicitly and go through tenantPrisma for the Task update.
  */
 @Injectable()
 export class PipelineTrackingService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
+  ) {}
 
   async getOrCreateTool(name: string) {
     const existing = await this.prisma.tool.findUnique({ where: { name } });
@@ -38,24 +48,24 @@ export class PipelineTrackingService {
     });
   }
 
-  async completeExecution(executionId: string) {
+  async completeExecution(executionId: string, organizationId: string) {
     const execution = await this.prisma.execution.update({
       where: { id: executionId },
       data: { status: 'succeeded', finishedAt: new Date() },
     });
-    await this.prisma.task.update({
-      where: { id: execution.taskId },
+    await this.tenantPrisma.task.update({
+      where: { id: execution.taskId, organizationId },
       data: { status: 'completed' },
     });
   }
 
-  async failExecution(executionId: string, error: string) {
+  async failExecution(executionId: string, error: string, organizationId: string) {
     const execution = await this.prisma.execution.update({
       where: { id: executionId },
       data: { status: 'failed', error, finishedAt: new Date() },
     });
-    await this.prisma.task.update({
-      where: { id: execution.taskId },
+    await this.tenantPrisma.task.update({
+      where: { id: execution.taskId, organizationId },
       data: { status: 'failed' },
     });
   }

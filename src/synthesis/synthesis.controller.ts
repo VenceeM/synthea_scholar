@@ -24,13 +24,26 @@ export class SynthesisController {
   @Scopes('query:read')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async query(@Body() dto: CreateQueryDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.synthesis.answer(dto.question, user.userId, user.organizationId, canSeePrivateDocuments(user));
+    return this.synthesis.answer(dto.question, user.userId, user.organizationId, canSeePrivateDocuments(user), dto.conversationId);
   }
 
   // Any authenticated role -- each user's own past questions/answers.
   @Get('history')
   async myHistory(@CurrentUser() user: AuthenticatedUser) {
     return this.synthesis.listHistory(user.userId, user.organizationId, canSeePrivateDocuments(user));
+  }
+
+  // Ask page sidebar ("New Chat" / conversation list) -- always the caller's own
+  // conversations, no owner cross-user view. Kept as separate routes from history/all so
+  // that endpoint's existing consumers are unaffected.
+  @Get('conversations')
+  async listConversations(@CurrentUser() user: AuthenticatedUser) {
+    return this.synthesis.listConversations(user.userId, user.organizationId);
+  }
+
+  @Get('conversations/:id')
+  async conversationMessages(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.synthesis.getConversationMessages(id, user.userId, user.organizationId, canSeePrivateDocuments(user));
   }
 
   // Owner-only audit view across every user's query history within the caller's own org.

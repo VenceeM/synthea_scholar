@@ -8,7 +8,12 @@ interface OllamaChatResponse {
 
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
 
-// Local dev chat backend (Ollama). Currently serving gemma4:e4b.
+// Local dev chat backend (Ollama). Currently serving gemma4-64k:latest -- a hybrid-thinking
+// model (e.g. a Qwen3 build) is NOT safe to configure here even with think:false/"/no_think"
+// set: a community/unofficial GGUF's chat template can hard-code reasoning into every
+// response regardless of that flag, silently burning the whole output budget on hidden
+// `message.thinking` and leaving `message.content` empty on every call (confirmed against
+// qcwind/qwen3-vl-8B-Q4_K_M, previously configured here).
 @Injectable()
 export class OllamaLlmProvider implements LlmProvider {
   constructor(private readonly config: ConfigService) {}
@@ -24,6 +29,13 @@ export class OllamaLlmProvider implements LlmProvider {
       body: JSON.stringify({
         model,
         stream: false,
+        // Hybrid-thinking models (e.g. Qwen3) default to emitting a hidden chain-of-thought
+        // in `message.thinking` before the real answer in `message.content` -- for a small
+        // extraction/classification prompt like ours, that reasoning alone can burn the
+        // entire generation budget, leaving `content` empty and every downstream JSON.parse
+        // failing. `think: false` skips straight to the answer. Ignored harmlessly by models
+        // that don't support hybrid thinking.
+        think: false,
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userMessage },

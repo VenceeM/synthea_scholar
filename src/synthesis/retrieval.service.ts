@@ -74,7 +74,14 @@ export class RetrievalService {
       TOP_N_CHUNKS,
       canSeePrivate,
     );
-    const chunkIds = topChunks.map((c) => c.id);
+
+    // Pure embedding rank can push an explicitly-named document out of the top-N when the
+    // corpus has many near-duplicate documents (e.g. templated policy docs whose embeddings
+    // cluster tightly) -- if the question names a document by its exact title, pull its
+    // chunks in regardless of where they land in the vector ranking.
+    const namedDocumentChunkIds = await this.findChunkIdsForNamedDocuments(question, organizationId, canSeePrivate);
+
+    const chunkIds = [...new Set([...topChunks.map((c) => c.id), ...namedDocumentChunkIds])];
     if (chunkIds.length === 0) {
       return { chunkCount: 0, claims: [], concepts: [], relationships: [], contradictions: [] };
     }
@@ -135,6 +142,30 @@ export class RetrievalService {
       relationships,
       contradictions,
     };
+  }
+
+  // Cheap keyword shortcut alongside the vector search above: if the question contains a
+  // document's exact title verbatim (the common case when someone names a file directly,
+  // e.g. "what does 017_HR_Document_17.docx say"), include all of its chunks. Substring
+  // matching on the full title is precise enough here since titles are full filenames.
+  private async findChunkIdsForNamedDocuments(
+    question: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<string[]> {
+    const documents = await this.tenantPrisma.document.findMany({
+      where: { organizationId, ...(canSeePrivate ? {} : { isPrivate: false }) },
+      select: { id: true, title: true },
+    });
+    const lowerQuestion = question.toLowerCase();
+    const matchedDocumentIds = documents.filter((d) => lowerQuestion.includes(d.title.toLowerCase())).map((d) => d.id);
+    if (matchedDocumentIds.length === 0) return [];
+
+    const chunks = await this.prisma.chunk.findMany({
+      where: { documentId: { in: matchedDocumentIds } },
+      select: { id: true },
+    });
+    return chunks.map((c) => c.id);
   }
 
   /**

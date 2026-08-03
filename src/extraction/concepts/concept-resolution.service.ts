@@ -16,6 +16,21 @@ import { ConceptEmbeddingRepository } from './concept-embedding.repository';
 const EXACT_MATCH_DISTANCE = 0.05; // near-identical embedding: reuse without an LLM call
 const CANDIDATE_DISTANCE = 0.35; // worth asking the LLM to confirm a merge
 
+// Bare/generic self-referential terms that are extremely likely to appear verbatim across
+// unrelated documents (boilerplate like "this document establishes...", "exceptions must be
+// approved by..."). Two literal "document" mentions from different documents embed almost
+// identically regardless of what they actually refer to, so an EXACT_MATCH_DISTANCE hit here
+// is not trustworthy evidence of a genuine same-concept match -- confirmed against real
+// ingestion data where this was the single largest source of false cross-document
+// contradictions (see CLAUDE.md's "don't over-merge concepts" hard rule). These are routed
+// through the LLM merge decision (with document context) instead of auto-merging on distance.
+const GENERIC_MENTION_PATTERN =
+  /^(this |the )?(document|it|policy|exceptions?|scope|review date|next scheduled review date)$/i;
+
+function isGenericMention(text: string): boolean {
+  return GENERIC_MENTION_PATTERN.test(text.trim());
+}
+
 interface ConceptCandidate {
   id: string;
   name: string;
@@ -43,10 +58,57 @@ export class ConceptResolutionService {
 
   /** For every claim in the document, resolve subject/object strings to Concepts and link via ConceptClaim. */
   async resolveConceptsForDocument(documentId: string, organizationId: string): Promise<{ claimsProcessed: number }> {
-    const claims = await this.prisma.claim.findMany({ where: { chunk: { documentId } } });
-    for (const claim of claims) {
-      const subjectConceptId = await this.resolveOrCreateConcept(claim.subject, organizationId);
-      const objectConceptId = await this.resolveOrCreateConcept(claim.object, organizationId);
+    // tenantPrisma, not the plain client -- Document is tenant-scoped, and organizationId is
+    // already available here, so there's no reason to bypass the tenant-scope extension's
+    // safety net even though documentId currently only ever comes from trusted pipeline data.
+    const document = await this.tenantPrisma.document.findUniqueOrThrow({
+      where: { id: documentId, organizationId },
+      select: { title: true },
+    });
+    const allClaims = await this.prisma.claim.findMany({ where: { chunk: { documentId } } });
+
+    // Idempotent on retry: a claim that already has both its subject and object ConceptClaim
+    // links is skipped entirely rather than re-resolved. linkConceptClaim's upsert already
+    // guarantees exactly one link per (claim, role), but resolveOrCreateConcept's LLM merge
+    // decision is not guaranteed deterministic between passes -- re-running it on an
+    // already-linked claim can return a *different* concept id than before, and the upsert
+    // would then silently repoint the link to it, leaving a stale alias on the original
+    // concept (a quiet split, not a duplicate row, so it's easy to miss). Skipping avoids the
+    // non-determinism instead of trying to detect it after the fact.
+    const existingLinks = await this.prisma.conceptClaim.findMany({
+      where: { claimId: { in: allClaims.map((c) => c.id) } },
+      select: { claimId: true, role: true },
+    });
+    const linkedRolesByClaim = new Map<string, Set<string>>();
+    for (const link of existingLinks) {
+      const roles = linkedRolesByClaim.get(link.claimId) ?? new Set<string>();
+      roles.add(link.role);
+      linkedRolesByClaim.set(link.claimId, roles);
+    }
+    const claims = allClaims.filter((c) => (linkedRolesByClaim.get(c.id)?.size ?? 0) < 2);
+    if (claims.length < allClaims.length) {
+      this.logger.warn(
+        `Skipping concept resolution for ${allClaims.length - claims.length} already-linked claim(s) in document ${documentId}`,
+      );
+    }
+
+    // Embedding is a pure function of text -- it doesn't depend on which concepts exist yet,
+    // so every claim's subject/object text can be embedded in one batch up front instead of
+    // one at a time (previously 2 separate provider calls per claim; a local Ollama run of
+    // ~8 claims meant ~16 sequential HTTP round-trips just for this step). The resolution
+    // logic below (DB candidate search, LLM merge decision, concept creation) still runs
+    // sequentially per claim, so a concept created while resolving an earlier claim in this
+    // same document is still visible to a later claim's candidate search -- only the
+    // embedding call itself is batched, not the resolution order.
+    const texts = claims.flatMap((c) => [c.subject, c.object]);
+    const embeddings = texts.length > 0 ? await this.embedding.embedTexts(texts) : [];
+
+    for (let i = 0; i < claims.length; i++) {
+      const claim = claims[i];
+      const subjectEmbedding = embeddings[i * 2];
+      const objectEmbedding = embeddings[i * 2 + 1];
+      const subjectConceptId = await this.resolveOrCreateConcept(claim.subject, subjectEmbedding, organizationId, document.title);
+      const objectConceptId = await this.resolveOrCreateConcept(claim.object, objectEmbedding, organizationId, document.title);
       await this.linkConceptClaim(subjectConceptId, claim.id, 'subject');
       await this.linkConceptClaim(objectConceptId, claim.id, 'object');
     }
@@ -74,29 +136,35 @@ export class ConceptResolutionService {
     return { relationshipsBuilt: count };
   }
 
-  private async findCandidates(text: string, organizationId: string): Promise<{ candidates: ConceptCandidate[]; embedding: number[] }> {
-    const [embedding] = await this.embedding.embedTexts([text]);
+  private async findCandidates(embedding: number[], organizationId: string): Promise<ConceptCandidate[]> {
     const vectorLiteral = `[${embedding.join(',')}]`;
-    const candidates = await this.prisma.$queryRawUnsafe<ConceptCandidate[]>(
+    return this.prisma.$queryRawUnsafe<ConceptCandidate[]>(
       `SELECT id, name, aliases, (embedding <=> $1::vector) AS distance
        FROM "Concept" WHERE embedding IS NOT NULL AND "organizationId" = $2
        ORDER BY embedding <=> $1::vector ASC LIMIT 5`,
       vectorLiteral,
       organizationId,
     );
-    return { candidates, embedding };
   }
 
-  private async resolveOrCreateConcept(text: string, organizationId: string): Promise<string> {
-    const { candidates, embedding } = await this.findCandidates(text, organizationId);
+  // Takes a precomputed embedding rather than embedding `text` itself -- the caller
+  // (resolveConceptsForDocument) batches every claim's subject/object embeddings into one
+  // provider call up front; this only does the (cheap, local) DB candidate search per text.
+  private async resolveOrCreateConcept(text: string, embedding: number[], organizationId: string, documentTitle: string): Promise<string> {
+    const candidates = await this.findCandidates(embedding, organizationId);
 
-    if (candidates.length > 0 && Number(candidates[0].distance) <= EXACT_MATCH_DISTANCE) {
+    // A generic/self-referential mention (bare "document", "exceptions", etc.) never gets the
+    // free auto-merge, no matter how close the embedding distance is -- two unrelated
+    // documents' identical boilerplate wording is exactly the case this distance-only check
+    // can't tell apart. Fall through to the LLM merge decision instead, which at least gets
+    // document-title context to judge with.
+    if (!isGenericMention(text) && candidates.length > 0 && Number(candidates[0].distance) <= EXACT_MATCH_DISTANCE) {
       return candidates[0].id;
     }
 
     const nearCandidates = candidates.filter((c) => Number(c.distance) <= CANDIDATE_DISTANCE);
     if (nearCandidates.length > 0) {
-      const decision = await this.askMergeDecision(text, nearCandidates);
+      const decision = await this.askMergeDecision(text, nearCandidates, documentTitle);
       if (decision.same) {
         const target = nearCandidates.find((c) => c.name === decision.matchedName) ?? nearCandidates[0];
         await this.addAliasIfMissing(target.id, text, target.aliases, organizationId);
@@ -170,24 +238,25 @@ export class ConceptResolutionService {
 
   // Fail safe on any error or ambiguous response: don't merge. Over-merging distinct
   // concepts is worse than leaving near-duplicates separate (see project hard rule).
-  private async askMergeDecision(mention: string, candidates: ConceptCandidate[]): Promise<MergeDecision> {
+  private async askMergeDecision(mention: string, candidates: ConceptCandidate[], documentTitle: string): Promise<MergeDecision> {
     try {
       const systemPrompt = await this.prompts.getOrCreate(RESOLVE_CONCEPT_PROMPT_NAME, RESOLVE_CONCEPT_SYSTEM_PROMPT);
       const candidateList = candidates
         .map((c) => `- "${c.name}"${c.aliases.length ? ` (aliases: ${c.aliases.join(', ')})` : ''}`)
         .join('\n');
-      const userMessage = `New mention: "${mention}"\n\nExisting candidate concepts:\n${candidateList}`;
+      const userMessage = `New mention: "${mention}" (from document: "${documentTitle}")\n\nExisting candidate concepts:\n${candidateList}`;
 
-      const raw = await this.llm.complete(systemPrompt, userMessage);
-      const parsed: unknown = JSON.parse(stripCodeFences(raw));
-      if (typeof parsed !== 'object' || parsed === null || typeof (parsed as Record<string, unknown>).same !== 'boolean') {
-        return { same: false };
-      }
-      const obj = parsed as Record<string, unknown>;
-      return {
-        same: obj.same as boolean,
-        matchedName: typeof obj.matchedName === 'string' ? obj.matchedName : undefined,
-      };
+      return await this.llm.completeJson(systemPrompt, userMessage, (raw) => {
+        const parsed: unknown = JSON.parse(stripCodeFences(raw));
+        if (typeof parsed !== 'object' || parsed === null || typeof (parsed as Record<string, unknown>).same !== 'boolean') {
+          throw new Error('Concept merge decision response was not a valid JSON object with a boolean "same" field');
+        }
+        const obj = parsed as Record<string, unknown>;
+        return {
+          same: obj.same as boolean,
+          matchedName: typeof obj.matchedName === 'string' ? obj.matchedName : undefined,
+        };
+      });
     } catch (err) {
       this.logger.warn(`Concept merge decision failed, defaulting to no-merge: ${(err as Error).message}`);
       return { same: false };

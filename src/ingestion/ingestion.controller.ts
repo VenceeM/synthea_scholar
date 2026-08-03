@@ -35,7 +35,7 @@ import { CreateDocumentDto } from './dto/create-document.dto';
 import { UpdateDocumentVisibilityDto } from './dto/update-document-visibility.dto';
 import { UpdateDocumentCollectionDto } from './dto/update-document-collection.dto';
 import { ListDocumentsQueryDto } from './dto/list-documents-query.dto';
-import { toDisplayStatus, rawStatusesForDisplay } from './document-status.util';
+import { toDisplayStatus, rawStatusesForDisplay, isDocumentDeletable } from './document-status.util';
 import { DocumentUploadValidationPipe } from '../common/file-upload/document-upload-validation.pipe';
 import { MAX_ITEMS_PER_BATCH, MAX_UPLOAD_SIZE_BYTES } from '../common/file-upload/file-upload.constants';
 import { sanitizeFilename } from '../common/file-upload/sanitize-filename';
@@ -246,10 +246,19 @@ export class IngestionController {
       },
     });
 
+    // Every non-terminal document shows the same "processing" bucket regardless of whether a
+    // worker is actually running its current stage right now or it's just waiting behind
+    // other documents for a free concurrency slot (INGESTION_WORKER_CONCURRENCY) -- without
+    // this, a large batch upload looks like everything is running at once. BullMQ's own
+    // 'active' job list is the source of truth for which; cheap since it's bounded by the
+    // worker's concurrency, not queue depth.
+    const activeDocumentIds = new Set((await this.queue.getJobs(['active'])).map((job) => job.data.documentId));
+
     return rows.map(({ uploadedBy, ...row }) => ({
       ...row,
       displayStatus: toDisplayStatus(row.status),
       uploadedByEmail: uploadedBy?.email ?? null,
+      isActivelyProcessing: activeDocumentIds.has(row.id),
     }));
   }
 
@@ -289,12 +298,14 @@ export class IngestionController {
 
   // Hard delete -- no soft-delete flag on Document, same convention as deleteMember.
   // Cascades everything derived from this document's chunks (claims, this document's
-  // concept-claim links, and any contradiction resting on one of those claims) since
+  // concept-claim links, any contradiction resting on one of those claims, and any
+  // Knowledge Map relationship whose sourceClaims cited one of those claims) since
   // Chunk/Claim/ConceptClaim have no onDelete: Cascade in the schema and would otherwise
   // block the delete with a FK violation. Concept rows themselves are left alone even if
   // they end up with zero remaining claims -- a shared concept may still be in use by
   // other documents, and an empty leftover concept is harmless clutter, not a correctness
-  // issue (contradiction/synthesis lookups already tolerate a claim that's since vanished).
+  // issue (Synthesis citation lookups already tolerate a claim that's since vanished --
+  // see synthesis.service.ts's claimsById filter -- so historical answers are untouched here).
   @Delete(':id')
   @Scopes('documents:write')
   async remove(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser): Promise<{ id: string }> {
@@ -303,9 +314,11 @@ export class IngestionController {
 
     // The background pipeline (ingestion.processor.ts) writes to this row at every stage --
     // deleting out from under an in-flight job races it into a "record not found" failure
-    // rather than a clean cancellation. Only 'analyzed'/'failed' (document-status.util.ts's
-    // terminal states) are safe to delete; anything else means a job is still touching it.
-    if (document.status !== 'analyzed' && document.status !== 'failed') {
+    // rather than a clean cancellation. 'analyzed'/'failed' (document-status.util.ts's
+    // terminal states) are always safe; a non-terminal row stuck without an update for
+    // STALE_DOCUMENT_THRESHOLD_MS is treated as orphaned (job died with nothing left alive
+    // to mark it 'failed') rather than genuinely in-flight, and is safe to delete too.
+    if (!isDocumentDeletable(document.status, document.updatedAt)) {
       throw new ConflictException('Document is still being processed -- wait for it to finish before deleting it.');
     }
 
@@ -313,11 +326,40 @@ export class IngestionController {
     const chunkIds = chunks.map((c) => c.id);
     const claims = await this.prisma.claim.findMany({ where: { chunkId: { in: chunkIds } }, select: { id: true } });
     const claimIds = claims.map((c) => c.id);
+    const claimIdSet = new Set(claimIds);
+
+    // Relationship.sourceClaims is a bare string[] of claim ids (no FK, so the deleteMany
+    // below wouldn't touch it) -- an edge left citing only this document's now-gone claims
+    // would keep showing in the Knowledge Map as evidence-backed when it no longer has any
+    // real evidence. Prune the dead ids out of each affected edge; drop the edge entirely if
+    // that empties it, since a relationship with zero real source claims is fabricated.
+    const affectedRelationships = claimIds.length
+      ? await this.prisma.relationship.findMany({
+          where: { organizationId: user.organizationId, sourceClaims: { hasSome: claimIds } },
+          select: { id: true, sourceClaims: true },
+        })
+      : [];
+    const relationshipsToDelete: string[] = [];
+    const relationshipsToPrune: { id: string; sourceClaims: string[] }[] = [];
+    for (const rel of affectedRelationships) {
+      const remaining = rel.sourceClaims.filter((claimId) => !claimIdSet.has(claimId));
+      if (remaining.length === 0) relationshipsToDelete.push(rel.id);
+      else relationshipsToPrune.push({ id: rel.id, sourceClaims: remaining });
+    }
 
     await this.prisma.$transaction([
       this.prisma.contradiction.deleteMany({
         where: { organizationId: user.organizationId, OR: [{ claimAId: { in: claimIds } }, { claimBId: { in: claimIds } }] },
       }),
+      ...relationshipsToPrune.map((rel) =>
+        this.prisma.relationship.update({
+          where: { id: rel.id, organizationId: user.organizationId },
+          data: { sourceClaims: rel.sourceClaims },
+        }),
+      ),
+      ...(relationshipsToDelete.length
+        ? [this.prisma.relationship.deleteMany({ where: { id: { in: relationshipsToDelete }, organizationId: user.organizationId } })]
+        : []),
       this.prisma.conceptClaim.deleteMany({ where: { claimId: { in: claimIds } } }),
       this.prisma.claim.deleteMany({ where: { id: { in: claimIds } } }),
       this.prisma.chunk.deleteMany({ where: { documentId: id } }),

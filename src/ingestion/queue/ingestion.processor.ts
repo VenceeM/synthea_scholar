@@ -13,10 +13,10 @@ import { ExtractionService } from '../../extraction/claims/extraction.service';
 import { ConceptResolutionService } from '../../extraction/concepts/concept-resolution.service';
 import { ContradictionService } from '../../extraction/contradictions/contradiction.service';
 import { PipelineTrackingService } from './pipeline-tracking.service';
-import { INGESTION_JOBS, INGESTION_QUEUE, IngestionJobData } from './ingestion-queue.constants';
+import { INGESTION_JOBS, INGESTION_QUEUE, INGESTION_WORKER_CONCURRENCY, IngestionJobData } from './ingestion-queue.constants';
 
 @Injectable()
-@Processor(INGESTION_QUEUE)
+@Processor(INGESTION_QUEUE, { concurrency: INGESTION_WORKER_CONCURRENCY })
 export class IngestionProcessor extends WorkerHost {
   private readonly logger = new Logger(IngestionProcessor.name);
 
@@ -217,7 +217,7 @@ export class IngestionProcessor extends WorkerHost {
 
       await this.tenantPrisma.document.update({ where: { id: documentId, organizationId }, data: { status: 'analyzed' } });
       await this.tracking.completeToolCall(toolCall.id, { conceptsChecked: conceptLinks.length, contradictionsFound });
-      await this.tracking.completeExecution(executionId);
+      await this.tracking.completeExecution(executionId, organizationId);
     } catch (err) {
       await this.handleStageFailure(documentId, executionId, organizationId, toolCall.id, 'DetectContradictions', err);
       throw err;
@@ -236,7 +236,7 @@ export class IngestionProcessor extends WorkerHost {
     this.logger.error(`${stage} failed for document ${documentId}: ${message}`);
 
     await this.tracking.failToolCall(toolCallId, message);
-    await this.tracking.failExecution(executionId, message);
+    await this.tracking.failExecution(executionId, message, organizationId);
     await this.tenantPrisma.document
       .update({ where: { id: documentId, organizationId }, data: { status: 'failed' } })
       .catch(() => undefined);
@@ -264,7 +264,7 @@ export class IngestionProcessor extends WorkerHost {
       where: { executionId, status: 'running' },
       data: { status: 'failed', error: message, finishedAt: new Date() },
     });
-    await this.tracking.failExecution(executionId, message);
+    await this.tracking.failExecution(executionId, message, organizationId);
     await this.tenantPrisma.document
       .update({ where: { id: documentId, organizationId }, data: { status: 'failed' } })
       .catch(() => undefined);

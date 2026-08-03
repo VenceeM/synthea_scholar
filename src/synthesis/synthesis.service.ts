@@ -47,8 +47,17 @@ export interface SynthesisResponse {
   citations: { claimId: string; documentId: string; documentTitle: string }[];
   contradictions: SynthesisContradictionDetail[];
   createdAt: Date;
+  /** Null only for rows predating the QueryConversation migration whose userId was also null. */
+  conversationId: string | null;
   /** Only populated by the owner-only audit listing -- who asked this question. */
   askedBy?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface GapEntryResponse extends SynthesisResponse {
@@ -82,7 +91,14 @@ export class SynthesisService {
     private readonly prompts: PromptService,
   ) {}
 
-  async answer(question: string, userId: string, organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse> {
+  async answer(
+    question: string,
+    userId: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+    conversationId?: string,
+  ): Promise<SynthesisResponse> {
+    const resolvedConversationId = await this.resolveConversation(conversationId, userId, organizationId, question);
     const retrieval = await this.retrieval.retrieve(question, organizationId, canSeePrivate);
 
     // Lightweight gap heuristic: nothing retrieved at all -- don't let the model guess
@@ -92,6 +108,7 @@ export class SynthesisService {
         data: {
           organizationId,
           userId,
+          conversationId: resolvedConversationId,
           question,
           answer: NO_INFO_ANSWER,
           gaps: {
@@ -114,6 +131,7 @@ export class SynthesisService {
         [],
         [],
         synthesis.createdAt,
+        resolvedConversationId,
       );
     }
 
@@ -145,6 +163,7 @@ export class SynthesisService {
       data: {
         organizationId,
         userId,
+        conversationId: resolvedConversationId,
         question,
         answer: parsed.answer,
         gaps: gapsColumn satisfies GapsColumn as unknown as Prisma.InputJsonValue,
@@ -167,7 +186,68 @@ export class SynthesisService {
       // Already fully hydrated from the retrieve() call above -- no need to re-fetch by id.
       relevantContradictions.map((c) => this.toContradictionDetail(c)),
       synthesis.createdAt,
+      resolvedConversationId,
     );
+  }
+
+  /**
+   * New chat: creates a fresh QueryConversation titled from the question (truncated, set once,
+   * never regenerated -- no extra LLM call for this). Existing conversation: validates it
+   * belongs to this exact user+org (NotFoundException otherwise) and touches its updatedAt so
+   * listConversations can order by most-recently-active.
+   */
+  private async resolveConversation(
+    conversationId: string | undefined,
+    userId: string,
+    organizationId: string,
+    question: string,
+  ): Promise<string> {
+    if (conversationId) {
+      const conversation = await this.tenantPrisma.queryConversation.findUnique({
+        where: orgScopedId(conversationId, organizationId),
+      });
+      if (!conversation || conversation.userId !== userId) throw new NotFoundException('Conversation not found');
+      // An empty data object is a no-op update -- Prisma's @updatedAt only auto-bumps when
+      // the generated SQL actually runs an UPDATE, so the timestamp must be set explicitly.
+      await this.tenantPrisma.queryConversation.update({
+        where: orgScopedId(conversationId, organizationId),
+        data: { updatedAt: new Date() },
+      });
+      return conversationId;
+    }
+    const created = await this.tenantPrisma.queryConversation.create({
+      data: { organizationId, userId, title: question.slice(0, 80) },
+    });
+    return created.id;
+  }
+
+  /** Sidebar list for the Ask page's "New Chat" experience -- always the caller's own
+   * conversations, no owner cross-user view, same "mine only" convention as listHistory. */
+  async listConversations(userId: string, organizationId: string): Promise<ConversationSummary[]> {
+    return this.tenantPrisma.queryConversation.findMany({
+      where: { userId, organizationId },
+      orderBy: { updatedAt: 'desc' },
+      select: { id: true, title: true, createdAt: true, updatedAt: true },
+    });
+  }
+
+  /** Messages within one conversation, chat order (oldest first). */
+  async getConversationMessages(
+    conversationId: string,
+    userId: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<SynthesisResponse[]> {
+    const conversation = await this.tenantPrisma.queryConversation.findUnique({
+      where: orgScopedId(conversationId, organizationId),
+    });
+    if (!conversation || conversation.userId !== userId) throw new NotFoundException('Conversation not found');
+
+    const rows = await this.tenantPrisma.synthesis.findMany({
+      where: { conversationId, organizationId },
+      orderBy: { createdAt: 'asc' },
+    });
+    return this.rowsToResponses(rows, organizationId, canSeePrivate);
   }
 
   async findById(id: string, organizationId: string, canSeePrivate: boolean): Promise<SynthesisResponse> {
@@ -201,6 +281,7 @@ export class SynthesisService {
       visibleClaims.map((c) => ({ claimId: c.id, documentId: c.chunk.documentId, documentTitle: c.chunk.document.title })),
       contradictions.map((c) => this.toContradictionDetail(c)),
       synthesis.createdAt,
+      synthesis.conversationId,
     );
   }
 
@@ -377,6 +458,7 @@ export class SynthesisService {
         citations,
         rowContradictions,
         synthesis.createdAt,
+        synthesis.conversationId,
       );
       return synthesis.user?.email ? { ...response, askedBy: synthesis.user.email } : response;
     });
@@ -386,8 +468,9 @@ export class SynthesisService {
     try {
       const systemPrompt = await this.prompts.getOrCreate(SYNTHESIZE_PROMPT_NAME, SYNTHESIZE_SYSTEM_PROMPT);
       const userMessage = this.buildUserMessage(question, retrieval);
-      const raw = await this.llm.complete(systemPrompt, userMessage);
-      return this.parseResponse(raw);
+      // maxAttempts: 3, not the default 2 -- this consistency check (see parseResponse) has been
+      // observed failing back-to-back on the local model, so give it one extra re-sample.
+      return await this.llm.completeJson(systemPrompt, userMessage, (raw) => this.parseResponse(raw), 3);
     } catch (err) {
       this.logger.warn(`Synthesis LLM call failed: ${(err as Error).message}`);
       return {
@@ -421,13 +504,36 @@ export class SynthesisService {
     const parsed: unknown = JSON.parse(stripCodeFences(raw));
     if (typeof parsed !== 'object' || parsed === null) throw new Error('Synthesis response was not a JSON object');
     const obj = parsed as Record<string, unknown>;
-    return {
+    const result: SynthesisLlmResponse = {
       answer: typeof obj.answer === 'string' ? obj.answer : '',
       agreement: typeof obj.agreement === 'string' ? obj.agreement : '',
       disagreement: typeof obj.disagreement === 'string' ? obj.disagreement : '',
       gaps: typeof obj.gaps === 'string' ? obj.gaps : '',
       citationIndices: Array.isArray(obj.citationIndices) ? obj.citationIndices.filter((x): x is number => typeof x === 'number') : [],
     };
+
+    // A weaker/local model occasionally writes specific facts into "agreement" (sometimes
+    // even naming a claim by number) while leaving "citationIndices" empty -- internally
+    // inconsistent with the prompt's own contract (agreement should be empty whenever nothing
+    // was cited) and would show the UI an unverifiable claim. Treat it as a malformed response
+    // so LlmService.completeJson's existing retry loop re-samples instead of persisting it.
+    if (result.agreement.trim().length > 0 && result.citationIndices.length === 0) {
+      throw new Error('Synthesis response is internally inconsistent: non-empty "agreement" with no citationIndices');
+    }
+
+    // Zero citations means, by the prompt's own contract, that none of the retrieved claims
+    // addressed the question -- "gaps" must say so (empty "gaps" is only valid when the claims
+    // fully answer the question, which requires at least one citation). Without this, "answer"
+    // could contain a confident, specific response drawn from the model's general knowledge
+    // instead of the provided claims -- exactly what the project's hard rule forbids -- while
+    // agreement/disagreement/gaps all sit empty with nothing to flag it. This call only ever
+    // runs when retrieval.claims.length > 0 (the zero-retrieval case short-circuits before any
+    // LLM call in answer()), so "nothing was retrieved at all" can't explain an empty gaps here.
+    if (result.citationIndices.length === 0 && result.gaps.trim().length === 0) {
+      throw new Error('Synthesis response is internally inconsistent: no citationIndices but "gaps" is empty');
+    }
+
+    return result;
   }
 
   private toResponse(
@@ -438,6 +544,7 @@ export class SynthesisService {
     citations: { claimId: string; documentId: string; documentTitle: string }[],
     contradictions: SynthesisContradictionDetail[],
     createdAt: Date,
+    conversationId: string | null,
   ): SynthesisResponse {
     return {
       id,
@@ -449,6 +556,7 @@ export class SynthesisService {
       citations,
       contradictions,
       createdAt,
+      conversationId,
     };
   }
 

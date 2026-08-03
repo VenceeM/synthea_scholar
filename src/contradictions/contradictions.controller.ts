@@ -24,6 +24,7 @@ export class ContradictionsController {
     return this.contradictions.list(query.status ?? 'open', user.organizationId, canSeePrivateDocuments(user), {
       severity: query.severity,
       assignedOwner: query.assignedOwner,
+      search: query.search,
     });
   }
 
