@@ -24,7 +24,12 @@ export class EmbeddingService {
     geminiProvider: GeminiEmbeddingProvider,
   ) {
     const providerName = config.get<string>('EMBEDDING_PROVIDER') ?? 'voyage';
-    this.provider = providerName === 'ollama' ? ollamaProvider : providerName === 'gemini' ? geminiProvider : voyageProvider;
+    this.provider =
+      providerName === 'ollama'
+        ? ollamaProvider
+        : providerName === 'gemini'
+          ? geminiProvider
+          : voyageProvider;
   }
 
   /** Embeds texts in batches (sized per-provider), preserving input order in the returned array. */
@@ -47,7 +52,9 @@ export class EmbeddingService {
       } catch (err) {
         lastError = err;
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`Embedding batch attempt ${attempt}/${MAX_RETRIES} failed: ${message}`);
+        this.logger.warn(
+          `Embedding batch attempt ${attempt}/${MAX_RETRIES} failed: ${message}`,
+        );
         if (attempt < MAX_RETRIES) {
           await sleep(RETRY_BASE_DELAY_MS * attempt);
         }

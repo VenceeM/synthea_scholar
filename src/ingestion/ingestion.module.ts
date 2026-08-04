@@ -18,14 +18,21 @@ import { ExtractionModule } from '../extraction/extraction.module';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        connection: new IORedis(config.get<string>('REDIS_URL') ?? 'redis://localhost:6379', {
-          maxRetriesPerRequest: null,
-        }),
+        connection: new IORedis(
+          config.get<string>('REDIS_URL') ?? 'redis://localhost:6379',
+          {
+            maxRetriesPerRequest: null,
+          },
+        ),
       }),
     }),
     BullModule.registerQueue({
       name: INGESTION_QUEUE,
-      defaultJobOptions: { attempts: 1, removeOnComplete: 100, removeOnFail: 500 },
+      defaultJobOptions: {
+        attempts: 1,
+        removeOnComplete: 100,
+        removeOnFail: 500,
+      },
     }),
     EmbeddingModule,
     ExtractionModule,

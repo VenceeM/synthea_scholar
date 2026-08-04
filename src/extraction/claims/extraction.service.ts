@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LlmService } from '../llm/llm.service';
 import { PromptService } from '../prompts/prompt.service';
-import { EXTRACT_CLAIMS_PROMPT_NAME, EXTRACT_CLAIMS_SYSTEM_PROMPT } from '../prompts/prompt-texts';
+import {
+  EXTRACT_CLAIMS_PROMPT_NAME,
+  EXTRACT_CLAIMS_SYSTEM_PROMPT,
+} from '../prompts/prompt-texts';
 import { stripCodeFences } from '../parsing.util';
 
 interface ExtractedClaim {
@@ -46,12 +49,20 @@ export class ExtractionService {
     // chunk (confirmed: this happened to a real document and required manual cleanup).
     const existingCount = await this.prisma.claim.count({ where: { chunkId } });
     if (existingCount > 0) {
-      this.logger.warn(`Skipping claim extraction for chunk ${chunkId} -- ${existingCount} claim(s) already exist`);
+      this.logger.warn(
+        `Skipping claim extraction for chunk ${chunkId} -- ${existingCount} claim(s) already exist`,
+      );
       return existingCount;
     }
 
-    const chunk = await this.prisma.chunk.findUniqueOrThrow({ where: { id: chunkId }, include: { document: true } });
-    const systemPrompt = await this.prompts.getOrCreate(EXTRACT_CLAIMS_PROMPT_NAME, EXTRACT_CLAIMS_SYSTEM_PROMPT);
+    const chunk = await this.prisma.chunk.findUniqueOrThrow({
+      where: { id: chunkId },
+      include: { document: true },
+    });
+    const systemPrompt = await this.prompts.getOrCreate(
+      EXTRACT_CLAIMS_PROMPT_NAME,
+      EXTRACT_CLAIMS_SYSTEM_PROMPT,
+    );
 
     // The document title is included so the model can resolve self-referential subjects
     // ("this document", "it", bare "exceptions"/"scope") to the specific policy instead of a
@@ -60,9 +71,13 @@ export class ExtractionService {
     // cross-document contradictions (see prompt-texts.ts EXTRACT_CLAIMS_SYSTEM_PROMPT).
     const userMessage = `Document: "${chunk.document.title}"\n\n${chunk.content}`;
     const claims = await this.llm
-      .completeJson(systemPrompt, userMessage, (raw) => this.parseClaimsOrThrow(raw))
+      .completeJson(systemPrompt, userMessage, (raw) =>
+        this.parseClaimsOrThrow(raw),
+      )
       .catch((err: Error) => {
-        this.logger.warn(`Claim extraction failed for chunk ${chunkId} after retries: ${err.message}`);
+        this.logger.warn(
+          `Claim extraction failed for chunk ${chunkId} after retries: ${err.message}`,
+        );
         return [];
       });
 
@@ -86,7 +101,8 @@ export class ExtractionService {
   // still degrades to 0 claims (never fails the whole ingestion stage) once retries are exhausted.
   private parseClaimsOrThrow(raw: string): ExtractedClaim[] {
     const parsed: unknown = JSON.parse(stripCodeFences(raw));
-    if (!Array.isArray(parsed)) throw new Error('Claim extraction response was not a JSON array');
+    if (!Array.isArray(parsed))
+      throw new Error('Claim extraction response was not a JSON array');
     return parsed.filter(isExtractedClaim);
   }
 }

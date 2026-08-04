@@ -8,7 +8,13 @@ import { PromptModule } from '../extraction/prompts/prompt.module';
 import { DashboardModule } from '../dashboard/dashboard.module';
 
 @Module({
-  imports: [ContradictionsModule, SynthesisModule, LlmModule, PromptModule, DashboardModule],
+  imports: [
+    ContradictionsModule,
+    SynthesisModule,
+    LlmModule,
+    PromptModule,
+    DashboardModule,
+  ],
   controllers: [AuditRunsController],
   providers: [AuditRunsService],
 })

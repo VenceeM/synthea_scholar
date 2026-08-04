@@ -20,20 +20,30 @@ export class MailService {
 
   constructor(private readonly config: ConfigService) {}
 
-  async sendMemberInviteEmail(params: MemberInviteEmailParams): Promise<boolean> {
+  async sendMemberInviteEmail(
+    params: MemberInviteEmailParams,
+  ): Promise<boolean> {
     const apiKey = this.config.get<string>('BREVO_API_KEY');
     const fromEmail = this.config.get<string>('MAIL_FROM_EMAIL');
     if (!apiKey || !fromEmail) {
-      this.logger.warn('BREVO_API_KEY or MAIL_FROM_EMAIL is not configured -- skipping member invite email');
+      this.logger.warn(
+        'BREVO_API_KEY or MAIL_FROM_EMAIL is not configured -- skipping member invite email',
+      );
       return false;
     }
-    const fromName = this.config.get<string>('MAIL_FROM_NAME') ?? 'Synthea Scholar';
-    const appUrl = this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:3001';
+    const fromName =
+      this.config.get<string>('MAIL_FROM_NAME') ?? 'Synthea Scholar';
+    const appUrl =
+      this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:3001';
 
     try {
       const response = await fetch(BREVO_SEND_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'api-key': apiKey },
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'api-key': apiKey,
+        },
         body: JSON.stringify({
           sender: { email: fromEmail, name: fromName },
           to: [{ email: params.to }],
@@ -45,18 +55,25 @@ export class MailService {
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '');
-        this.logger.warn(`Brevo send failed (HTTP ${response.status}): ${errorBody.slice(0, 300)}`);
+        this.logger.warn(
+          `Brevo send failed (HTTP ${response.status}): ${errorBody.slice(0, 300)}`,
+        );
         return false;
       }
       return true;
     } catch (err) {
-      this.logger.warn(`Brevo send threw: ${err instanceof Error ? err.message : String(err)}`);
+      this.logger.warn(
+        `Brevo send threw: ${err instanceof Error ? err.message : String(err)}`,
+      );
       return false;
     }
   }
 }
 
-function memberInviteHtml(params: MemberInviteEmailParams, appUrl: string): string {
+function memberInviteHtml(
+  params: MemberInviteEmailParams,
+  appUrl: string,
+): string {
   return `
     <div style="font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif; max-width: 480px; margin: 0 auto;">
       <p>Hi,</p>
@@ -72,5 +89,11 @@ function memberInviteHtml(params: MemberInviteEmailParams, appUrl: string): stri
 }
 
 function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+  return value.replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
+        ch
+      ]!,
+  );
 }

@@ -18,9 +18,14 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
   constructor(private readonly config: ConfigService) {}
 
   async embedBatch(texts: string[]): Promise<number[][]> {
-    const baseUrl = this.config.get<string>('OLLAMA_EMBEDDING_URL') ?? 'http://localhost:11434';
-    const model = this.config.get<string>('OLLAMA_EMBEDDING_MODEL') ?? 'qwen3-embedding:8b';
-    const timeoutMs = this.config.get<number>('OLLAMA_EMBEDDING_TIMEOUT_MS') ?? DEFAULT_TIMEOUT_MS;
+    const baseUrl =
+      this.config.get<string>('OLLAMA_EMBEDDING_URL') ??
+      'http://localhost:11434';
+    const model =
+      this.config.get<string>('OLLAMA_EMBEDDING_MODEL') ?? 'qwen3-embedding:8b';
+    const timeoutMs =
+      this.config.get<number>('OLLAMA_EMBEDDING_TIMEOUT_MS') ??
+      DEFAULT_TIMEOUT_MS;
 
     const response = await fetch(`${baseUrl}/api/embed`, {
       method: 'POST',
@@ -31,7 +36,9 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
 
     if (!response.ok) {
       const errorBody = await response.text().catch(() => '');
-      throw new Error(`Ollama embeddings request failed (HTTP ${response.status}): ${errorBody.slice(0, 500)}`);
+      throw new Error(
+        `Ollama embeddings request failed (HTTP ${response.status}): ${errorBody.slice(0, 500)}`,
+      );
     }
 
     const body = (await response.json()) as OllamaEmbeddingResponse;

@@ -33,7 +33,9 @@ export class ApiKeyStrategy extends PassportStrategy(Strategy, 'api-key') {
     // Best-effort bookkeeping -- if the key was deleted/revoked concurrently between the
     // lookup above and this update, don't fail the request over it; the auth decision
     // was already made from the row we just read.
-    await this.prisma.apiKey.update({ where: { id: apiKey.id }, data: { lastUsedAt: new Date() } }).catch(() => undefined);
+    await this.prisma.apiKey
+      .update({ where: { id: apiKey.id }, data: { lastUsedAt: new Date() } })
+      .catch(() => undefined);
 
     // ApiKey is org-owned, not user-owned (Phase 9) -- org comes straight from the key,
     // and role is meaningless for API-key callers (RolesGuard short-circuits on apiKeyId).

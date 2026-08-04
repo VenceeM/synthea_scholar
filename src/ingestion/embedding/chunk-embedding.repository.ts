@@ -8,6 +8,10 @@ export class ChunkEmbeddingRepository {
 
   async writeEmbedding(chunkId: string, embedding: number[]): Promise<void> {
     const vectorLiteral = `[${embedding.join(',')}]`;
-    await this.prisma.$executeRawUnsafe(`UPDATE "Chunk" SET embedding = $1::vector WHERE id = $2`, vectorLiteral, chunkId);
+    await this.prisma.$executeRawUnsafe(
+      `UPDATE "Chunk" SET embedding = $1::vector WHERE id = $2`,
+      vectorLiteral,
+      chunkId,
+    );
   }
 }

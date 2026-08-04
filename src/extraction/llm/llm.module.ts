@@ -7,7 +7,12 @@ import { GeminiLlmProvider } from './providers/gemini-llm.provider';
 
 @Module({
   imports: [AiProviderModule],
-  providers: [LlmService, ClaudeLlmProvider, OllamaLlmProvider, GeminiLlmProvider],
+  providers: [
+    LlmService,
+    ClaudeLlmProvider,
+    OllamaLlmProvider,
+    GeminiLlmProvider,
+  ],
   exports: [LlmService],
 })
 export class LlmModule {}

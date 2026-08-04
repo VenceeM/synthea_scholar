@@ -1,15 +1,33 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import type { AuditRun, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TENANT_PRISMA } from '../prisma/prisma.module';
 import type { TenantPrismaClient } from '../prisma/prisma.module';
 import { orgScopedId } from '../prisma/org-scope.util';
-import { ContradictionsService, ContradictionSummary } from '../contradictions/contradictions.service';
-import { SynthesisService, GapEntryResponse } from '../synthesis/synthesis.service';
+import {
+  ContradictionsService,
+  ContradictionSummary,
+} from '../contradictions/contradictions.service';
+import {
+  SynthesisService,
+  GapEntryResponse,
+} from '../synthesis/synthesis.service';
 import { LlmService } from '../extraction/llm/llm.service';
 import { PromptService } from '../extraction/prompts/prompt.service';
-import { DashboardService, HealthScoreFactor } from '../dashboard/dashboard.service';
-import { AUDIT_SUMMARY_PROMPT_NAME, AUDIT_SUMMARY_SYSTEM_PROMPT } from '../extraction/prompts/prompt-texts';
+import {
+  DashboardService,
+  HealthScoreFactor,
+} from '../dashboard/dashboard.service';
+import {
+  AUDIT_SUMMARY_PROMPT_NAME,
+  AUDIT_SUMMARY_SYSTEM_PROMPT,
+} from '../extraction/prompts/prompt-texts';
 import { stripCodeFences } from '../extraction/parsing.util';
 import { CreateAuditRunDto } from './dto/create-audit-run.dto';
 
@@ -36,10 +54,16 @@ const RISK_LEVEL_RANGES: Record<string, { gte?: number; lt?: number }> = {
   high: { lt: 60 },
 };
 
-type CreatedBy = { email: string; department: string | null; team: string | null } | null;
+type CreatedBy = {
+  email: string;
+  department: string | null;
+  team: string | null;
+} | null;
 type AuditRunRow = AuditRun & { createdBy: CreatedBy };
 
-const CREATED_BY_SELECT = { select: { email: true, department: true, team: true } } as const;
+const CREATED_BY_SELECT = {
+  select: { email: true, department: true, team: true },
+} as const;
 
 export interface OutdatedDocumentSummary {
   id: string;
@@ -90,7 +114,11 @@ export interface AuditRunDetail extends AuditRunSummary {
 }
 
 function normalizeQuestion(question: string): string {
-  return question.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[?.!]+$/, '');
+  return question
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[?.!]+$/, '');
 }
 
 // Groups already-fetched gaps (expected newest-first, matching SynthesisService.listGapsByIds'
@@ -106,7 +134,10 @@ function groupGapsByQuestion(gaps: GapEntryResponse[]): GapEntryResponse[][] {
     list.push(gap);
     byKey.set(key, list);
   }
-  return [...byKey.values()].sort((a, b) => new Date(b[0].createdAt).getTime() - new Date(a[0].createdAt).getTime());
+  return [...byKey.values()].sort(
+    (a, b) =>
+      new Date(b[0].createdAt).getTime() - new Date(a[0].createdAt).getTime(),
+  );
 }
 
 export interface AuditTrendPoint {
@@ -136,17 +167,27 @@ export class AuditRunsService {
     userId: string,
     canSeePrivate: boolean,
   ): Promise<AuditRunDetail> {
-    const types = dto.types && dto.types.length > 0 ? dto.types : [...DEFAULT_TYPES];
+    const types =
+      dto.types && dto.types.length > 0 ? dto.types : [...DEFAULT_TYPES];
 
-    const resolvedDocumentIds = await this.resolveDocumentScope(dto, organizationId);
+    const resolvedDocumentIds = await this.resolveDocumentScope(
+      dto,
+      organizationId,
+    );
     const documentCount = resolvedDocumentIds.length;
 
     const claimCount = resolvedDocumentIds.length
-      ? await this.prisma.claim.count({ where: { chunk: { documentId: { in: resolvedDocumentIds } } } })
+      ? await this.prisma.claim.count({
+          where: { chunk: { documentId: { in: resolvedDocumentIds } } },
+        })
       : 0;
 
     const contradictionIds = types.includes('contradictions')
-      ? await this.resolveContradictionIds(dto.scope, resolvedDocumentIds, organizationId)
+      ? await this.resolveContradictionIds(
+          dto.scope,
+          resolvedDocumentIds,
+          organizationId,
+        )
       : [];
     const gapSynthesisIds = types.includes('gaps')
       ? await this.resolveGapIds(dto.scope, resolvedDocumentIds, organizationId)
@@ -156,25 +197,40 @@ export class AuditRunsService {
       : [];
 
     const [contradictionDetails, gapDetails] = await Promise.all([
-      this.contradictions.listByIds(contradictionIds, organizationId, canSeePrivate),
-      this.synthesis.listGapsByIds(gapSynthesisIds, organizationId, canSeePrivate),
+      this.contradictions.listByIds(
+        contradictionIds,
+        organizationId,
+        canSeePrivate,
+      ),
+      this.synthesis.listGapsByIds(
+        gapSynthesisIds,
+        organizationId,
+        canSeePrivate,
+      ),
     ]);
     const gapGroups = groupGapsByQuestion(gapDetails);
 
-    const { summary: executiveSummary, gapFindingTitles } = await this.generateExecutiveSummary(
-      documentCount,
-      claimCount,
-      contradictionDetails,
-      gapGroups,
-      outdatedDocuments,
-    );
-    const { display: gapFindingGroups, stored: storedGapFindingGroups } = this.buildGapFindingGroups(gapGroups, gapFindingTitles);
+    const { summary: executiveSummary, gapFindingTitles } =
+      await this.generateExecutiveSummary(
+        documentCount,
+        claimCount,
+        contradictionDetails,
+        gapGroups,
+        outdatedDocuments,
+      );
+    const { display: gapFindingGroups, stored: storedGapFindingGroups } =
+      this.buildGapFindingGroups(gapGroups, gapFindingTitles);
 
     // Org-wide snapshot, independent of this run's own scope -- see schema comment on
     // AuditRun.healthScore: keeps the Knowledge Health trend tracking one consistent number.
-    const { healthScore, healthScoreBreakdown } = await this.dashboard.getStats(organizationId, canSeePrivate);
+    const { healthScore, healthScoreBreakdown } = await this.dashboard.getStats(
+      organizationId,
+      canSeePrivate,
+    );
 
-    const number = (await this.tenantPrisma.auditRun.count({ where: { organizationId } })) + 1;
+    const number =
+      (await this.tenantPrisma.auditRun.count({ where: { organizationId } })) +
+      1;
 
     const run = await this.tenantPrisma.auditRun.create({
       data: {
@@ -193,8 +249,10 @@ export class AuditRunsService {
         contradictionIds,
         gapSynthesisIds,
         outdatedDocumentIds: outdatedDocuments.map((d) => d.id),
-        gapFindingGroups: storedGapFindingGroups satisfies StoredGapFindingGroup[] as unknown as Prisma.InputJsonValue,
-        healthScoreBreakdown: healthScoreBreakdown satisfies HealthScoreFactor[] as unknown as Prisma.InputJsonValue,
+        gapFindingGroups:
+          storedGapFindingGroups satisfies StoredGapFindingGroup[] as unknown as Prisma.InputJsonValue,
+        healthScoreBreakdown:
+          healthScoreBreakdown satisfies HealthScoreFactor[] as unknown as Prisma.InputJsonValue,
         healthScore,
         executiveSummary,
         createdByUserId: userId,
@@ -202,15 +260,32 @@ export class AuditRunsService {
       include: { createdBy: CREATED_BY_SELECT },
     });
 
-    return this.toDetail(run, contradictionDetails, gapFindingGroups, outdatedDocuments, healthScoreBreakdown);
+    return this.toDetail(
+      run,
+      contradictionDetails,
+      gapFindingGroups,
+      outdatedDocuments,
+      healthScoreBreakdown,
+    );
   }
 
   async list(
     organizationId: string,
     page: number,
     pageSize: number,
-    filters: { from?: string; to?: string; riskLevel?: string; department?: string; team?: string } = {},
-  ): Promise<{ items: AuditRunSummary[]; total: number; page: number; pageSize: number }> {
+    filters: {
+      from?: string;
+      to?: string;
+      riskLevel?: string;
+      department?: string;
+      team?: string;
+    } = {},
+  ): Promise<{
+    items: AuditRunSummary[];
+    total: number;
+    page: number;
+    pageSize: number;
+  }> {
     const where = this.buildListWhere(organizationId, filters);
     const [rows, total] = await Promise.all([
       this.tenantPrisma.auditRun.findMany({
@@ -226,37 +301,77 @@ export class AuditRunsService {
   }
 
   /** Used only for the Compliance PDF's metadata header -- not part of the general JSON API shape. */
-  async getOrganizationName(organizationId: string): Promise<string | undefined> {
-    const org = await this.tenantPrisma.organization.findUnique({ where: { id: organizationId }, select: { name: true } });
+  async getOrganizationName(
+    organizationId: string,
+  ): Promise<string | undefined> {
+    const org = await this.tenantPrisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { name: true },
+    });
     return org?.name;
   }
 
   private buildListWhere(
     organizationId: string,
-    filters: { from?: string; to?: string; riskLevel?: string; department?: string; team?: string },
+    filters: {
+      from?: string;
+      to?: string;
+      riskLevel?: string;
+      department?: string;
+      team?: string;
+    },
   ) {
     const { from, to, riskLevel, department, team } = filters;
     const range = riskLevel ? RISK_LEVEL_RANGES[riskLevel] : undefined;
     return {
       organizationId,
-      ...((from || to) && { createdAt: { ...(from && { gte: new Date(from) }), ...(to && { lte: new Date(to) }) } }),
+      ...((from || to) && {
+        createdAt: {
+          ...(from && { gte: new Date(from) }),
+          ...(to && { lte: new Date(to) }),
+        },
+      }),
       ...(range && { healthScore: range }),
-      ...((department || team) && { createdBy: { is: { ...(department && { department }), ...(team && { team }) } } }),
+      ...((department || team) && {
+        createdBy: {
+          is: { ...(department && { department }), ...(team && { team }) },
+        },
+      }),
     };
   }
 
-  async getById(id: string, organizationId: string, canSeePrivate: boolean): Promise<AuditRunDetail> {
+  async getById(
+    id: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<AuditRunDetail> {
     const run = await this.tenantPrisma.auditRun.findUnique({
       where: orgScopedId(id, organizationId),
       include: { createdBy: CREATED_BY_SELECT },
     });
     if (!run) throw new NotFoundException('Audit run not found');
-    const [contradictionDetails, gapFindingGroups, outdatedDocuments] = await Promise.all([
-      this.contradictions.listByIds(run.contradictionIds, organizationId, canSeePrivate),
-      this.hydrateGapFindingGroups(run.gapFindingGroups, run.gapSynthesisIds, organizationId, canSeePrivate),
-      this.hydrateOutdatedDocuments(run.outdatedDocumentIds, organizationId),
-    ]);
-    return this.toDetail(run, contradictionDetails, gapFindingGroups, outdatedDocuments, parseHealthScoreBreakdown(run.healthScoreBreakdown));
+    const [contradictionDetails, gapFindingGroups, outdatedDocuments] =
+      await Promise.all([
+        this.contradictions.listByIds(
+          run.contradictionIds,
+          organizationId,
+          canSeePrivate,
+        ),
+        this.hydrateGapFindingGroups(
+          run.gapFindingGroups,
+          run.gapSynthesisIds,
+          organizationId,
+          canSeePrivate,
+        ),
+        this.hydrateOutdatedDocuments(run.outdatedDocumentIds, organizationId),
+      ]);
+    return this.toDetail(
+      run,
+      contradictionDetails,
+      gapFindingGroups,
+      outdatedDocuments,
+      parseHealthScoreBreakdown(run.healthScoreBreakdown),
+    );
   }
 
   /**
@@ -265,32 +380,50 @@ export class AuditRunsService {
    * and scope-independent by design, same reasoning as healthScore itself (see schema comment):
    * one consistent trend line regardless of which document subset any individual run audited.
    */
-  async getTrend(organizationId: string, limit = 6): Promise<AuditTrendPoint[]> {
+  async getTrend(
+    organizationId: string,
+    limit = 6,
+  ): Promise<AuditTrendPoint[]> {
     const rows = await this.tenantPrisma.auditRun.findMany({
       where: { organizationId },
       orderBy: { number: 'desc' },
       take: limit,
-      select: { number: true, createdAt: true, healthScore: true, contradictionCount: true },
+      select: {
+        number: true,
+        createdAt: true,
+        healthScore: true,
+        contradictionCount: true,
+      },
     });
     return rows.reverse();
   }
 
-  private async resolveDocumentScope(dto: CreateAuditRunDto, organizationId: string): Promise<string[]> {
+  private async resolveDocumentScope(
+    dto: CreateAuditRunDto,
+    organizationId: string,
+  ): Promise<string[]> {
     if (dto.scope === 'all') {
-      const docs = await this.tenantPrisma.document.findMany({ where: { organizationId }, select: { id: true } });
+      const docs = await this.tenantPrisma.document.findMany({
+        where: { organizationId },
+        select: { id: true },
+      });
       return docs.map((d) => d.id);
     }
 
     const requested = dto.documentIds ?? [];
     if (requested.length === 0) {
-      throw new BadRequestException('documentIds is required when scope is "documents"');
+      throw new BadRequestException(
+        'documentIds is required when scope is "documents"',
+      );
     }
     const docs = await this.tenantPrisma.document.findMany({
       where: { id: { in: requested }, organizationId },
       select: { id: true },
     });
     if (docs.length !== requested.length) {
-      throw new BadRequestException('One or more documentIds do not belong to your organization');
+      throw new BadRequestException(
+        'One or more documentIds do not belong to your organization',
+      );
     }
     return docs.map((d) => d.id);
   }
@@ -298,18 +431,28 @@ export class AuditRunsService {
   // scope="all": every open contradiction in the org, unfiltered (matches Reports/Executive
   // Dashboard behavior). scope="documents": only ones where at least one side's source
   // document is in the selected set.
-  private async resolveContradictionIds(scope: string, resolvedDocumentIds: string[], organizationId: string): Promise<string[]> {
+  private async resolveContradictionIds(
+    scope: string,
+    resolvedDocumentIds: string[],
+    organizationId: string,
+  ): Promise<string[]> {
     const openContradictions = await this.tenantPrisma.contradiction.findMany({
       where: { organizationId, status: 'open' },
       select: { id: true, claimAId: true, claimBId: true },
     });
     if (scope === 'all') return openContradictions.map((c) => c.id);
 
-    const claimIds = [...new Set(openContradictions.flatMap((c) => [c.claimAId, c.claimBId]))];
+    const claimIds = [
+      ...new Set(openContradictions.flatMap((c) => [c.claimAId, c.claimBId])),
+    ];
     const docIdByClaim = await this.claimDocumentMap(claimIds);
     const scopeSet = new Set(resolvedDocumentIds);
     return openContradictions
-      .filter((c) => scopeSet.has(docIdByClaim.get(c.claimAId) ?? '') || scopeSet.has(docIdByClaim.get(c.claimBId) ?? ''))
+      .filter(
+        (c) =>
+          scopeSet.has(docIdByClaim.get(c.claimAId) ?? '') ||
+          scopeSet.has(docIdByClaim.get(c.claimBId) ?? ''),
+      )
       .map((c) => c.id);
   }
 
@@ -317,7 +460,11 @@ export class AuditRunsService {
   // zero claims (the "no info at all" case, which by definition can't be tied to any document
   // subset). scope="documents": only ones citing a claim sourced from the selected set, which
   // means zero-citedClaims gaps can never appear here -- disclosed limitation, not a bug.
-  private async resolveGapIds(scope: string, resolvedDocumentIds: string[], organizationId: string): Promise<string[]> {
+  private async resolveGapIds(
+    scope: string,
+    resolvedDocumentIds: string[],
+    organizationId: string,
+  ): Promise<string[]> {
     const gapRows = await this.tenantPrisma.synthesis.findMany({
       where: { organizationId, gaps: { path: ['gaps'], not: '' } },
       select: { id: true, citedClaims: true },
@@ -327,7 +474,11 @@ export class AuditRunsService {
     const claimIds = [...new Set(gapRows.flatMap((r) => r.citedClaims))];
     const docIdByClaim = await this.claimDocumentMap(claimIds);
     const scopeSet = new Set(resolvedDocumentIds);
-    return gapRows.filter((r) => r.citedClaims.some((id) => scopeSet.has(docIdByClaim.get(id) ?? ''))).map((r) => r.id);
+    return gapRows
+      .filter((r) =>
+        r.citedClaims.some((id) => scopeSet.has(docIdByClaim.get(id) ?? '')),
+      )
+      .map((r) => r.id);
   }
 
   // Directly document-based (unlike contradictions/gaps), so resolvedDocumentIds alone is
@@ -335,9 +486,17 @@ export class AuditRunsService {
   // past OUTDATED_DOCUMENT_THRESHOLD_DAYS; a document with no parseable "Effective" date is
   // silently skipped rather than flagged, since there's nothing to compare against (absence of
   // a stated date is not evidence of staleness).
-  private async resolveOutdatedDocuments(resolvedDocumentIds: string[], organizationId: string): Promise<OutdatedDocumentSummary[]> {
-    const all = await this.hydrateOutdatedDocuments(resolvedDocumentIds, organizationId);
-    return all.filter((d) => d.daysSinceEffective >= OUTDATED_DOCUMENT_THRESHOLD_DAYS);
+  private async resolveOutdatedDocuments(
+    resolvedDocumentIds: string[],
+    organizationId: string,
+  ): Promise<OutdatedDocumentSummary[]> {
+    const all = await this.hydrateOutdatedDocuments(
+      resolvedDocumentIds,
+      organizationId,
+    );
+    return all.filter(
+      (d) => d.daysSinceEffective >= OUTDATED_DOCUMENT_THRESHOLD_DAYS,
+    );
   }
 
   // Recomputes daysSinceEffective relative to now rather than freezing it at audit-creation
@@ -346,7 +505,10 @@ export class AuditRunsService {
   // back below it; this only needs to re-derive the display value and tolerate a document
   // having since been deleted (findMany simply returns fewer rows, same as contradictions'
   // "claim since deleted" tolerance).
-  private async hydrateOutdatedDocuments(documentIds: string[], organizationId: string): Promise<OutdatedDocumentSummary[]> {
+  private async hydrateOutdatedDocuments(
+    documentIds: string[],
+    organizationId: string,
+  ): Promise<OutdatedDocumentSummary[]> {
     if (documentIds.length === 0) return [];
     const documents = await this.tenantPrisma.document.findMany({
       where: { id: { in: documentIds }, organizationId },
@@ -355,7 +517,8 @@ export class AuditRunsService {
     const now = Date.now();
     const results: OutdatedDocumentSummary[] = [];
     for (const doc of documents) {
-      const rawText = (doc.metadata as { rawText?: string } | null)?.rawText ?? '';
+      const rawText =
+        (doc.metadata as { rawText?: string } | null)?.rawText ?? '';
       const match = rawText.match(EFFECTIVE_DATE_PATTERN);
       if (!match) continue;
       const effectiveDate = new Date(match[1]);
@@ -364,13 +527,17 @@ export class AuditRunsService {
         id: doc.id,
         title: doc.title,
         effectiveDate: match[1],
-        daysSinceEffective: Math.floor((now - effectiveDate.getTime()) / MS_PER_DAY),
+        daysSinceEffective: Math.floor(
+          (now - effectiveDate.getTime()) / MS_PER_DAY,
+        ),
       });
     }
     return results.sort((a, b) => b.daysSinceEffective - a.daysSinceEffective);
   }
 
-  private async claimDocumentMap(claimIds: string[]): Promise<Map<string, string>> {
+  private async claimDocumentMap(
+    claimIds: string[],
+  ): Promise<Map<string, string>> {
     if (claimIds.length === 0) return new Map();
     const claims = await this.prisma.claim.findMany({
       where: { id: { in: claimIds } },
@@ -391,11 +558,17 @@ export class AuditRunsService {
   ): Promise<{ summary: string; gapFindingTitles: string[] }> {
     const fallbackSummary = `Audited ${documentCount} document(s) and ${claimCount} claim(s). Found ${contradictions.length} open contradiction(s), ${gapGroups.length} knowledge gap finding(s), and ${outdatedDocuments.length} outdated document(s).`;
     try {
-      const systemPrompt = await this.prompts.getOrCreate(AUDIT_SUMMARY_PROMPT_NAME, AUDIT_SUMMARY_SYSTEM_PROMPT);
+      const systemPrompt = await this.prompts.getOrCreate(
+        AUDIT_SUMMARY_PROMPT_NAME,
+        AUDIT_SUMMARY_SYSTEM_PROMPT,
+      );
       const contradictionExamples =
         contradictions
           .slice(0, EXAMPLE_CAP)
-          .map((c) => `- ${c.concept?.name ?? 'unknown concept'}: "${c.claimA?.text ?? ''}" vs "${c.claimB?.text ?? ''}"`)
+          .map(
+            (c) =>
+              `- ${c.concept?.name ?? 'unknown concept'}: "${c.claimA?.text ?? ''}" vs "${c.claimB?.text ?? ''}"`,
+          )
           .join('\n') || '(none)';
       const cappedGapGroups = gapGroups.slice(0, EXAMPLE_CAP);
       const gapGroupLines =
@@ -408,7 +581,10 @@ export class AuditRunsService {
       const outdatedExamples =
         outdatedDocuments
           .slice(0, EXAMPLE_CAP)
-          .map((d) => `- "${d.title}" (effective ${d.effectiveDate}, ${d.daysSinceEffective} days ago)`)
+          .map(
+            (d) =>
+              `- "${d.title}" (effective ${d.effectiveDate}, ${d.daysSinceEffective} days ago)`,
+          )
           .join('\n') || '(none)';
       const userMessage = `Documents in scope: ${documentCount}
 Claims in scope: ${claimCount}
@@ -423,14 +599,24 @@ Outdated documents (past their stated effective date by more than ${OUTDATED_DOC
 ${outdatedExamples}`;
 
       const raw = await this.llm.complete(systemPrompt, userMessage);
-      const parsed = JSON.parse(stripCodeFences(raw)) as { summary?: unknown; gapFindingTitles?: unknown };
-      const summary = typeof parsed.summary === 'string' && parsed.summary.trim() ? parsed.summary : fallbackSummary;
+      const parsed = JSON.parse(stripCodeFences(raw)) as {
+        summary?: unknown;
+        gapFindingTitles?: unknown;
+      };
+      const summary =
+        typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? parsed.summary
+          : fallbackSummary;
       const gapFindingTitles = Array.isArray(parsed.gapFindingTitles)
-        ? parsed.gapFindingTitles.filter((t): t is string => typeof t === 'string')
+        ? parsed.gapFindingTitles.filter(
+            (t): t is string => typeof t === 'string',
+          )
         : [];
       return { summary, gapFindingTitles };
     } catch (err) {
-      this.logger.warn(`Audit summary LLM call failed: ${(err as Error).message}`);
+      this.logger.warn(
+        `Audit summary LLM call failed: ${(err as Error).message}`,
+      );
       return { summary: fallbackSummary, gapFindingTitles: [] };
     }
   }
@@ -449,8 +635,13 @@ ${outdatedExamples}`;
     const stored: StoredGapFindingGroup[] = [];
     gapGroups.forEach((group, i) => {
       const representative = group[0];
-      const findingTitle = titles[i]?.trim() || representative.gaps || representative.question;
-      display.push({ ...representative, findingTitle, occurrenceCount: group.length });
+      const findingTitle =
+        titles[i]?.trim() || representative.gaps || representative.question;
+      display.push({
+        ...representative,
+        findingTitle,
+        occurrenceCount: group.length,
+      });
       stored.push({ findingTitle, synthesisIds: group.map((g) => g.id) });
     });
     return { display, stored };
@@ -468,12 +659,22 @@ ${outdatedExamples}`;
     organizationId: string,
     canSeePrivate: boolean,
   ): Promise<GapFindingGroup[]> {
-    const allGaps = await this.synthesis.listGapsByIds(gapSynthesisIds, organizationId, canSeePrivate);
+    const allGaps = await this.synthesis.listGapsByIds(
+      gapSynthesisIds,
+      organizationId,
+      canSeePrivate,
+    );
     const gapsById = new Map(allGaps.map((g) => [g.id, g]));
 
-    const groups = Array.isArray(stored) ? (stored as StoredGapFindingGroup[]) : null;
+    const groups = Array.isArray(stored)
+      ? (stored as StoredGapFindingGroup[])
+      : null;
     if (!groups) {
-      return allGaps.map((g) => ({ ...g, findingTitle: g.question, occurrenceCount: 1 }));
+      return allGaps.map((g) => ({
+        ...g,
+        findingTitle: g.question,
+        occurrenceCount: 1,
+      }));
     }
 
     const result: GapFindingGroup[] = [];
@@ -481,9 +682,15 @@ ${outdatedExamples}`;
       // The representative (most recent occurrence) may itself have been deleted/gone private
       // since this run was created -- fall back to the next-available occurrence in the group,
       // same tolerance as a contradiction whose claim has since vanished.
-      const available = group.synthesisIds.map((id) => gapsById.get(id)).filter((g): g is GapEntryResponse => Boolean(g));
+      const available = group.synthesisIds
+        .map((id) => gapsById.get(id))
+        .filter((g): g is GapEntryResponse => Boolean(g));
       if (available.length === 0) continue;
-      result.push({ ...available[0], findingTitle: group.findingTitle, occurrenceCount: group.synthesisIds.length });
+      result.push({
+        ...available[0],
+        findingTitle: group.findingTitle,
+        occurrenceCount: group.synthesisIds.length,
+      });
     }
     return result;
   }
@@ -515,7 +722,14 @@ ${outdatedExamples}`;
     outdatedDocuments: OutdatedDocumentSummary[],
     healthScoreBreakdown: HealthScoreFactor[],
   ): AuditRunDetail {
-    return { ...this.toSummary(run), executiveSummary: run.executiveSummary, contradictions, gaps, outdatedDocuments, healthScoreBreakdown };
+    return {
+      ...this.toSummary(run),
+      executiveSummary: run.executiveSummary,
+      contradictions,
+      gaps,
+      outdatedDocuments,
+      healthScoreBreakdown,
+    };
   }
 }
 

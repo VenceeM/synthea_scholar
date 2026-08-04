@@ -8,7 +8,8 @@ export function sanitizeFilename(originalName: string): string {
   const ext = extname(cleanedBase);
   const nameWithoutExt = cleanedBase.slice(0, cleanedBase.length - ext.length);
 
-  const safeName = nameWithoutExt.replace(UNSAFE_CHARS, '_').slice(0, 100) || 'file';
+  const safeName =
+    nameWithoutExt.replace(UNSAFE_CHARS, '_').slice(0, 100) || 'file';
   const safeExt = ext.replace(UNSAFE_CHARS, '').slice(0, 10);
 
   return `${safeName}${safeExt}`;

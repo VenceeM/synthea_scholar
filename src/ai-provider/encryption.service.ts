@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
+  scryptSync,
+} from 'crypto';
 
 const ALGORITHM = 'aes-256-gcm';
 const SALT = 'synthea-scholar-ai-provider-key';
@@ -19,15 +24,29 @@ export class EncryptionService {
   encrypt(plaintext: string): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv(ALGORITHM, this.getKey(), iv);
-    const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const encrypted = Buffer.concat([
+      cipher.update(plaintext, 'utf8'),
+      cipher.final(),
+    ]);
     const authTag = cipher.getAuthTag();
-    return [iv.toString('hex'), authTag.toString('hex'), encrypted.toString('hex')].join(':');
+    return [
+      iv.toString('hex'),
+      authTag.toString('hex'),
+      encrypted.toString('hex'),
+    ].join(':');
   }
 
   decrypt(payload: string): string {
     const [ivHex, authTagHex, dataHex] = payload.split(':');
-    const decipher = createDecipheriv(ALGORITHM, this.getKey(), Buffer.from(ivHex, 'hex'));
+    const decipher = createDecipheriv(
+      ALGORITHM,
+      this.getKey(),
+      Buffer.from(ivHex, 'hex'),
+    );
     decipher.setAuthTag(Buffer.from(authTagHex, 'hex'));
-    return Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]).toString('utf8');
+    return Buffer.concat([
+      decipher.update(Buffer.from(dataHex, 'hex')),
+      decipher.final(),
+    ]).toString('utf8');
   }
 }

@@ -64,7 +64,10 @@ export interface ContradictionSummary {
 // retention conflict). The claim's subject is extracted fresh from this exact pair, not
 // aggregated across the concept's whole history, so it's a more reliable descriptor of what the
 // two claims are actually about.
-function buildRecommendedAction(claimA: ClaimSummary | null, claimB: ClaimSummary | null): string[] {
+function buildRecommendedAction(
+  claimA: ClaimSummary | null,
+  claimB: ClaimSummary | null,
+): string[] {
   if (!claimA || !claimB) return [];
   return [
     `Review "${claimA.documentTitle}" and "${claimB.documentTitle}".`,
@@ -84,7 +87,11 @@ export class ContradictionsService {
     status: string,
     organizationId: string,
     canSeePrivate: boolean,
-    filters: { severity?: string; assignedOwner?: string; search?: string } = {},
+    filters: {
+      severity?: string;
+      assignedOwner?: string;
+      search?: string;
+    } = {},
   ): Promise<ContradictionSummary[]> {
     const search = filters.search?.trim();
     // conceptId isn't a Prisma relation field on this model (see schema.prisma), so a concept
@@ -92,10 +99,15 @@ export class ContradictionsService {
     // clause -- {in: []} still matches nothing (not "no filter"), so this is safe to include
     // unconditionally once search is set, even when no concept name matches.
     const matchingConceptIds = search
-      ? (await this.tenantPrisma.concept.findMany({
-          where: { organizationId, name: { contains: search, mode: 'insensitive' } },
-          select: { id: true },
-        })).map((c) => c.id)
+      ? (
+          await this.tenantPrisma.concept.findMany({
+            where: {
+              organizationId,
+              name: { contains: search, mode: 'insensitive' },
+            },
+            select: { id: true },
+          })
+        ).map((c) => c.id)
       : [];
 
     const rows = await this.tenantPrisma.contradiction.findMany({
@@ -123,14 +135,24 @@ export class ContradictionsService {
     id: string,
     organizationId: string,
     canSeePrivate: boolean,
-    updates: { status?: string; severity?: string; assignedOwner?: string; assignedUserId?: string },
+    updates: {
+      status?: string;
+      severity?: string;
+      assignedOwner?: string;
+      assignedUserId?: string;
+    },
   ): Promise<ContradictionSummary> {
-    const existing = await this.tenantPrisma.contradiction.findUnique({ where: orgScopedId(id, organizationId) });
+    const existing = await this.tenantPrisma.contradiction.findUnique({
+      where: orgScopedId(id, organizationId),
+    });
     if (!existing) throw new NotFoundException('Contradiction not found');
 
     if (updates.assignedUserId) {
-      const assignee = await this.tenantPrisma.user.findUnique({ where: { id: updates.assignedUserId, organizationId } });
-      if (!assignee) throw new NotFoundException('Assignee not found in this organization');
+      const assignee = await this.tenantPrisma.user.findUnique({
+        where: { id: updates.assignedUserId, organizationId },
+      });
+      if (!assignee)
+        throw new NotFoundException('Assignee not found in this organization');
     }
 
     const row = await this.tenantPrisma.contradiction.update({
@@ -138,18 +160,30 @@ export class ContradictionsService {
       data: {
         ...(updates.status && { status: updates.status }),
         ...(updates.severity !== undefined && { severity: updates.severity }),
-        ...(updates.assignedOwner !== undefined && { assignedOwner: updates.assignedOwner }),
+        ...(updates.assignedOwner !== undefined && {
+          assignedOwner: updates.assignedOwner,
+        }),
         // Empty string clears the assignment (matches assignedOwner's convention).
-        ...(updates.assignedUserId !== undefined && { assignedUserId: updates.assignedUserId || null }),
+        ...(updates.assignedUserId !== undefined && {
+          assignedUserId: updates.assignedUserId || null,
+        }),
       },
     });
 
-    const [summary] = await this.rowsToSummaries([row], organizationId, canSeePrivate);
+    const [summary] = await this.rowsToSummaries(
+      [row],
+      organizationId,
+      canSeePrivate,
+    );
     return summary;
   }
 
   /** Audit Center drill-down: re-fetches specific contradictions live by id, org-scoped. */
-  async listByIds(ids: string[], organizationId: string, canSeePrivate: boolean): Promise<ContradictionSummary[]> {
+  async listByIds(
+    ids: string[],
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<ContradictionSummary[]> {
     if (ids.length === 0) return [];
     const rows = await this.tenantPrisma.contradiction.findMany({
       where: { id: { in: ids }, organizationId },
@@ -164,26 +198,41 @@ export class ContradictionsService {
     canSeePrivate: boolean,
   ): Promise<ContradictionSummary[]> {
     const conceptIds = [...new Set(rows.map((r) => r.conceptId))];
-    const assignedUserIds = [...new Set(rows.map((r) => r.assignedUserId).filter((id): id is string => !!id))];
+    const assignedUserIds = [
+      ...new Set(
+        rows.map((r) => r.assignedUserId).filter((id): id is string => !!id),
+      ),
+    ];
 
     // {in: []} is a valid empty-match filter (not "no filter" like an undefined value), so
     // these can run unconditionally rather than branching on conceptIds/assignedUserIds being empty.
-    const [claimsFoundCounts, conceptContradictions, assignedUsers] = await Promise.all([
-      this.prisma.conceptClaim.groupBy({ by: ['conceptId'], where: { conceptId: { in: conceptIds }, role: 'subject' }, _count: { _all: true } }),
-      // Conflicting-claims count is per concept, across every contradiction ever detected for
-      // it (any status) -- not just the rows being rendered right now, since a concept can
-      // have more than one contradiction pair.
-      this.tenantPrisma.contradiction.findMany({
-        where: { conceptId: { in: conceptIds }, organizationId },
-        select: { conceptId: true, claimAId: true, claimBId: true },
-      }),
-      this.tenantPrisma.user.findMany({ where: { id: { in: assignedUserIds }, organizationId }, select: { id: true, email: true } }),
-    ]);
+    const [claimsFoundCounts, conceptContradictions, assignedUsers] =
+      await Promise.all([
+        this.prisma.conceptClaim.groupBy({
+          by: ['conceptId'],
+          where: { conceptId: { in: conceptIds }, role: 'subject' },
+          _count: { _all: true },
+        }),
+        // Conflicting-claims count is per concept, across every contradiction ever detected for
+        // it (any status) -- not just the rows being rendered right now, since a concept can
+        // have more than one contradiction pair.
+        this.tenantPrisma.contradiction.findMany({
+          where: { conceptId: { in: conceptIds }, organizationId },
+          select: { conceptId: true, claimAId: true, claimBId: true },
+        }),
+        this.tenantPrisma.user.findMany({
+          where: { id: { in: assignedUserIds }, organizationId },
+          select: { id: true, email: true },
+        }),
+      ]);
 
-    const claimsFoundByConcept = new Map(claimsFoundCounts.map((c) => [c.conceptId, c._count._all]));
+    const claimsFoundByConcept = new Map(
+      claimsFoundCounts.map((c) => [c.conceptId, c._count._all]),
+    );
     const conflictingClaimIdsByConcept = new Map<string, Set<string>>();
     for (const c of conceptContradictions) {
-      const set = conflictingClaimIdsByConcept.get(c.conceptId) ?? new Set<string>();
+      const set =
+        conflictingClaimIdsByConcept.get(c.conceptId) ?? new Set<string>();
       set.add(c.claimAId);
       set.add(c.claimBId);
       conflictingClaimIdsByConcept.set(c.conceptId, set);
@@ -193,7 +242,9 @@ export class ContradictionsService {
     const withClaims = await Promise.all(
       rows.map(async (row) => {
         const [concept, claimA, claimB] = await Promise.all([
-          this.tenantPrisma.concept.findUnique({ where: { id: row.conceptId, organizationId } }),
+          this.tenantPrisma.concept.findUnique({
+            where: { id: row.conceptId, organizationId },
+          }),
           // claimAId/claimBId are id-only lookups, not re-scoped here -- safe by construction
           // since they're only ever written by ContradictionService.createContradictionIfNew,
           // which already verified the owning concept's org before creating this row.
@@ -210,7 +261,9 @@ export class ContradictionsService {
     // (higher leak risk than a plain relationship label, hence the asymmetry with getGraph).
     const visible = canSeePrivate
       ? withClaims
-      : withClaims.filter(({ claimA, claimB }) => !claimA?.isPrivate && !claimB?.isPrivate);
+      : withClaims.filter(
+          ({ claimA, claimB }) => !claimA?.isPrivate && !claimB?.isPrivate,
+        );
 
     return visible.map(({ row, concept, claimA, claimB }) => {
       const strippedClaimA = claimA ? stripPrivacy(claimA) : null;
@@ -223,22 +276,30 @@ export class ContradictionsService {
         businessImpact: row.businessImpact,
         suggestedSeverity: row.suggestedSeverity,
         suggestedOwner: row.suggestedOwner,
-        recommendedAction: buildRecommendedAction(strippedClaimA, strippedClaimB),
+        recommendedAction: buildRecommendedAction(
+          strippedClaimA,
+          strippedClaimB,
+        ),
         severity: row.severity,
         assignedOwner: row.assignedOwner,
-        assignedUser: row.assignedUserId ? (assignedUserById.get(row.assignedUserId) ?? null) : null,
+        assignedUser: row.assignedUserId
+          ? (assignedUserById.get(row.assignedUserId) ?? null)
+          : null,
         concept: concept ? { id: concept.id, name: concept.name } : null,
         claimA: strippedClaimA,
         claimB: strippedClaimB,
         claimsFound: claimsFoundByConcept.get(row.conceptId) ?? 0,
-        conflictingClaims: conflictingClaimIdsByConcept.get(row.conceptId)?.size ?? 0,
+        conflictingClaims:
+          conflictingClaimIdsByConcept.get(row.conceptId)?.size ?? 0,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
       };
     });
   }
 
-  private async loadClaimSummary(claimId: string): Promise<ClaimSummaryWithPrivacy | null> {
+  private async loadClaimSummary(
+    claimId: string,
+  ): Promise<ClaimSummaryWithPrivacy | null> {
     const claim = await this.prisma.claim.findUnique({
       where: { id: claimId },
       include: { chunk: { include: { document: true } } },

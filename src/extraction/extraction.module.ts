@@ -9,7 +9,12 @@ import { ContradictionService } from './contradictions/contradiction.service';
 
 @Module({
   imports: [LlmModule, PromptModule, EmbeddingModule],
-  providers: [ExtractionService, ConceptEmbeddingRepository, ConceptResolutionService, ContradictionService],
+  providers: [
+    ExtractionService,
+    ConceptEmbeddingRepository,
+    ConceptResolutionService,
+    ContradictionService,
+  ],
   exports: [ExtractionService, ConceptResolutionService, ContradictionService],
 })
 export class ExtractionModule {}

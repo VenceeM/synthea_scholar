@@ -31,10 +31,16 @@ export class AiProviderKeyService {
     const envKey = envVar ? this.config.get<string>(envVar) : undefined;
     if (envKey) return envKey;
 
-    throw new Error(`No active AiProviderKey for provider "${provider}" and no fallback env var set`);
+    throw new Error(
+      `No active AiProviderKey for provider "${provider}" and no fallback env var set`,
+    );
   }
 
-  async registerKey(provider: string, label: string, rawKey: string): Promise<void> {
+  async registerKey(
+    provider: string,
+    label: string,
+    rawKey: string,
+  ): Promise<void> {
     await this.prisma.aiProviderKey.create({
       data: { provider, label, encryptedKey: this.encryption.encrypt(rawKey) },
     });

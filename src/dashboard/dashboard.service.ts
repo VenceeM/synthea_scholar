@@ -45,33 +45,52 @@ export class DashboardService {
     @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
   ) {}
 
-  async getStats(organizationId: string, canSeePrivate: boolean): Promise<DashboardStats> {
-    const [documentCount, conceptCount, contradictionGroups, queryCount, flaggedGapCount, openContradictions, gapRows] =
-      await Promise.all([
-        // Matches the existing GET /documents list precedent (ingestion.controller.ts), which
-        // also doesn't filter by isPrivate -- document existence itself isn't treated as private.
-        this.tenantPrisma.document.count({ where: { organizationId } }),
-        this.tenantPrisma.concept.count({
-          where: { organizationId, ...(canSeePrivate ? {} : NON_PRIVATE_CLAIM_FILTER) },
-        }),
-        // No cheap privacy filter exists for contradictions (privacy is only resolvable by
-        // loading each claim's document, done in JS in contradictions.service) -- deliberately
-        // left unfiltered here since this is an aggregate count, not claim content.
-        this.tenantPrisma.contradiction.groupBy({ by: ['status'], where: { organizationId }, _count: true }),
-        this.tenantPrisma.synthesis.count({ where: { organizationId } }),
-        // Heuristic only: every synthesis row always has a `gaps` JSON blob, but its inner
-        // `gaps` string is only non-empty when Phase 6's lightweight gap flag actually fired --
-        // not a re-run of gap detection, just counting what's already been recorded.
-        this.tenantPrisma.synthesis.count({ where: { organizationId, gaps: { path: ['gaps'], not: '' } } }),
-        this.tenantPrisma.contradiction.findMany({
-          where: { organizationId, status: 'open' },
-          select: { conceptId: true, claimAId: true, claimBId: true },
-        }),
-        this.tenantPrisma.synthesis.findMany({
-          where: { organizationId, gaps: { path: ['gaps'], not: '' } },
-          select: { citedClaims: true },
-        }),
-      ]);
+  async getStats(
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<DashboardStats> {
+    const [
+      documentCount,
+      conceptCount,
+      contradictionGroups,
+      queryCount,
+      flaggedGapCount,
+      openContradictions,
+      gapRows,
+    ] = await Promise.all([
+      // Matches the existing GET /documents list precedent (ingestion.controller.ts), which
+      // also doesn't filter by isPrivate -- document existence itself isn't treated as private.
+      this.tenantPrisma.document.count({ where: { organizationId } }),
+      this.tenantPrisma.concept.count({
+        where: {
+          organizationId,
+          ...(canSeePrivate ? {} : NON_PRIVATE_CLAIM_FILTER),
+        },
+      }),
+      // No cheap privacy filter exists for contradictions (privacy is only resolvable by
+      // loading each claim's document, done in JS in contradictions.service) -- deliberately
+      // left unfiltered here since this is an aggregate count, not claim content.
+      this.tenantPrisma.contradiction.groupBy({
+        by: ['status'],
+        where: { organizationId },
+        _count: true,
+      }),
+      this.tenantPrisma.synthesis.count({ where: { organizationId } }),
+      // Heuristic only: every synthesis row always has a `gaps` JSON blob, but its inner
+      // `gaps` string is only non-empty when Phase 6's lightweight gap flag actually fired --
+      // not a re-run of gap detection, just counting what's already been recorded.
+      this.tenantPrisma.synthesis.count({
+        where: { organizationId, gaps: { path: ['gaps'], not: '' } },
+      }),
+      this.tenantPrisma.contradiction.findMany({
+        where: { organizationId, status: 'open' },
+        select: { conceptId: true, claimAId: true, claimBId: true },
+      }),
+      this.tenantPrisma.synthesis.findMany({
+        where: { organizationId, gaps: { path: ['gaps'], not: '' } },
+        select: { citedClaims: true },
+      }),
+    ]);
 
     const contradictionsByStatus: Record<string, number> = {};
     for (const group of contradictionGroups) {
@@ -82,30 +101,42 @@ export class DashboardService {
     // contradiction. Claim has no organizationId of its own -- reached here only through
     // claim ids already scoped by an org-filtered Contradiction row, same construction
     // ContradictionsService.loadClaimSummary relies on.
-    const contradictionClaimIds = [...new Set(openContradictions.flatMap((c) => [c.claimAId, c.claimBId]))];
+    const contradictionClaimIds = [
+      ...new Set(openContradictions.flatMap((c) => [c.claimAId, c.claimBId])),
+    ];
     const contradictionClaims = contradictionClaimIds.length
       ? await this.prisma.claim.findMany({
           where: { id: { in: contradictionClaimIds } },
           select: { id: true, chunk: { select: { documentId: true } } },
         })
       : [];
-    const outdatedDocumentCount = new Set(contradictionClaims.map((c) => c.chunk.documentId)).size;
+    const outdatedDocumentCount = new Set(
+      contradictionClaims.map((c) => c.chunk.documentId),
+    ).size;
 
     // High Risk Findings: open contradictions whose concept is also touched by a claim cited
     // in a gap-flagged query -- disputed AND still unresolvable in practice. Only catches
     // gap-flagged queries that cited at least one claim; a "zero info at all" gap has no
     // citedClaims to trace back to a concept, so it can't surface here (disclosed limitation).
-    const gapCitedClaimIds = [...new Set(gapRows.flatMap((r) => r.citedClaims))];
+    const gapCitedClaimIds = [
+      ...new Set(gapRows.flatMap((r) => r.citedClaims)),
+    ];
     const gapConceptClaims = gapCitedClaimIds.length
       ? await this.prisma.conceptClaim.findMany({
           where: { claimId: { in: gapCitedClaimIds } },
           select: { conceptId: true },
         })
       : [];
-    const gapTouchedConceptIds = new Set(gapConceptClaims.map((cc) => cc.conceptId));
-    const highRiskFindingCount = openContradictions.filter((c) => gapTouchedConceptIds.has(c.conceptId)).length;
+    const gapTouchedConceptIds = new Set(
+      gapConceptClaims.map((cc) => cc.conceptId),
+    );
+    const highRiskFindingCount = openContradictions.filter((c) =>
+      gapTouchedConceptIds.has(c.conceptId),
+    ).length;
 
-    const contradictedConceptCount = new Set(openContradictions.map((c) => c.conceptId)).size;
+    const contradictedConceptCount = new Set(
+      openContradictions.map((c) => c.conceptId),
+    ).size;
     const healthScoreBreakdown = this.computeHealthScoreBreakdown({
       conceptCount,
       contradictedConceptCount,
@@ -116,7 +147,13 @@ export class DashboardService {
     });
     const healthScore = Math.max(
       0,
-      Math.min(100, Math.round(100 - healthScoreBreakdown.reduce((sum, f) => sum + f.penaltyPoints, 0))),
+      Math.min(
+        100,
+        Math.round(
+          100 -
+            healthScoreBreakdown.reduce((sum, f) => sum + f.penaltyPoints, 0),
+        ),
+      ),
     );
 
     return {
@@ -150,7 +187,9 @@ export class DashboardService {
         numerator: input.contradictedConceptCount,
         denominator: input.conceptCount,
         penaltyPoints:
-          (input.conceptCount > 0 ? input.contradictedConceptCount / input.conceptCount : 0) *
+          (input.conceptCount > 0
+            ? input.contradictedConceptCount / input.conceptCount
+            : 0) *
           HEALTH_SCORE_WEIGHTS.contradictedConcepts *
           100,
       },
@@ -160,7 +199,9 @@ export class DashboardService {
         numerator: input.flaggedGapCount,
         denominator: input.queryCount,
         penaltyPoints:
-          (input.queryCount > 0 ? input.flaggedGapCount / input.queryCount : 0) *
+          (input.queryCount > 0
+            ? input.flaggedGapCount / input.queryCount
+            : 0) *
           HEALTH_SCORE_WEIGHTS.flaggedGapQueries *
           100,
       },
@@ -170,7 +211,9 @@ export class DashboardService {
         numerator: input.outdatedDocumentCount,
         denominator: input.documentCount,
         penaltyPoints:
-          (input.documentCount > 0 ? input.outdatedDocumentCount / input.documentCount : 0) *
+          (input.documentCount > 0
+            ? input.outdatedDocumentCount / input.documentCount
+            : 0) *
           HEALTH_SCORE_WEIGHTS.outdatedDocuments *
           100,
       },

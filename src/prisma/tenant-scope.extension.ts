@@ -76,20 +76,33 @@ export const tenantScopeExtension = Prisma.defineExtension((client) =>
             if (FILTERED_OPS.has(operation)) {
               const where = (args as { where?: unknown }).where;
               if (!hasOrgFilter(where)) {
-                throw new Error(`Refusing unscoped ${model}.${operation}() -- missing organizationId in where clause`);
+                throw new Error(
+                  `Refusing unscoped ${model}.${operation}() -- missing organizationId in where clause`,
+                );
               }
             }
             if (operation === 'create') {
               const data = (args as { data?: Record<string, unknown> }).data;
               if (!data || !('organizationId' in data)) {
-                throw new Error(`Refusing unscoped ${model}.create() -- missing organizationId in data`);
+                throw new Error(
+                  `Refusing unscoped ${model}.create() -- missing organizationId in data`,
+                );
               }
             }
             if (operation === 'createMany') {
               const data = (args as { data?: unknown }).data;
               const rows = Array.isArray(data) ? data : [data];
-              if (rows.some((row) => !row || typeof row !== 'object' || !('organizationId' in row))) {
-                throw new Error(`Refusing unscoped ${model}.createMany() -- missing organizationId in one or more rows`);
+              if (
+                rows.some(
+                  (row) =>
+                    !row ||
+                    typeof row !== 'object' ||
+                    !('organizationId' in row),
+                )
+              ) {
+                throw new Error(
+                  `Refusing unscoped ${model}.createMany() -- missing organizationId in one or more rows`,
+                );
               }
             }
           }

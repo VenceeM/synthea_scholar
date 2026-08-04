@@ -4,7 +4,10 @@ import { TENANT_PRISMA } from '../../prisma/prisma.module';
 import type { TenantPrismaClient } from '../../prisma/prisma.module';
 import { LlmService } from '../llm/llm.service';
 import { PromptService } from '../prompts/prompt.service';
-import { DETECT_CONTRADICTIONS_PROMPT_NAME, DETECT_CONTRADICTIONS_SYSTEM_PROMPT } from '../prompts/prompt-texts';
+import {
+  DETECT_CONTRADICTIONS_PROMPT_NAME,
+  DETECT_CONTRADICTIONS_SYSTEM_PROMPT,
+} from '../prompts/prompt-texts';
 import { stripCodeFences } from '../parsing.util';
 
 interface ClaimForComparison {
@@ -27,10 +30,16 @@ interface RawContradictionDecision {
   explanation: string;
 }
 
-function isRawContradictionDecision(value: unknown): value is RawContradictionDecision {
+function isRawContradictionDecision(
+  value: unknown,
+): value is RawContradictionDecision {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
-  return typeof v.claimAIndex === 'number' && typeof v.claimBIndex === 'number' && typeof v.explanation === 'string';
+  return (
+    typeof v.claimAIndex === 'number' &&
+    typeof v.claimBIndex === 'number' &&
+    typeof v.explanation === 'string'
+  );
 }
 
 // The prompt tells the model to return an empty array when nothing conflicts, but weaker
@@ -52,9 +61,14 @@ function isRawContradictionDecision(value: unknown): value is RawContradictionDe
 const NO_CONTRADICTION_PATTERN =
   /\bno (\w+ ){0,3}(contradiction|conflict)( found)?\b|not (a|an) (\w+ ){0,3}contradiction\b|not (\w+ ){0,3}contradictory\b|do(es)?n?'?t? (\w+ ){0,2}(actually )?conflict|do(es)? not (\w+ ){0,2}contradict\b|not (\w+ ){0,2}conflicting\b|^n\/a$|\b(identical|restatement|complementary|unrelated)\b|\bexact same\b|\bappears? (to be )?consistent\b/i;
 
-function isSelfReportedNonContradiction(raw: RawContradictionDecision & Record<string, unknown>): boolean {
+function isSelfReportedNonContradiction(
+  raw: RawContradictionDecision & Record<string, unknown>,
+): boolean {
   const issueTitle = typeof raw.issueTitle === 'string' ? raw.issueTitle : '';
-  return NO_CONTRADICTION_PATTERN.test(issueTitle) || NO_CONTRADICTION_PATTERN.test(raw.explanation);
+  return (
+    NO_CONTRADICTION_PATTERN.test(issueTitle) ||
+    NO_CONTRADICTION_PATTERN.test(raw.explanation)
+  );
 }
 
 // Deterministic, LLM-independent backstop: two claims with the same text (modulo whitespace/
@@ -81,7 +95,11 @@ const SUBSET_TEXT_MIN_LENGTH = 20;
 function isSubsetText(a: string, b: string): boolean {
   const normA = a.trim().toLowerCase();
   const normB = b.trim().toLowerCase();
-  if (normA.length < SUBSET_TEXT_MIN_LENGTH || normB.length < SUBSET_TEXT_MIN_LENGTH) return false;
+  if (
+    normA.length < SUBSET_TEXT_MIN_LENGTH ||
+    normB.length < SUBSET_TEXT_MIN_LENGTH
+  )
+    return false;
   return normA.includes(normB) || normB.includes(normA);
 }
 
@@ -97,15 +115,32 @@ interface ContradictionDecision extends RawContradictionDecision {
 // guarantees a stored suggestion is always either a real department or null, never an
 // invented one -- same "never invent, never trust the model's own constraint-following"
 // posture as suggestedSeverity's VALID_SEVERITIES check.
-function normalizeDecision(raw: RawContradictionDecision & Record<string, unknown>, availableDepartments: string[]): ContradictionDecision {
-  const suggestedSeverity = typeof raw.suggestedSeverity === 'string' ? raw.suggestedSeverity.toLowerCase() : null;
-  const suggestedOwner = typeof raw.suggestedOwner === 'string' ? raw.suggestedOwner : null;
+function normalizeDecision(
+  raw: RawContradictionDecision & Record<string, unknown>,
+  availableDepartments: string[],
+): ContradictionDecision {
+  const suggestedSeverity =
+    typeof raw.suggestedSeverity === 'string'
+      ? raw.suggestedSeverity.toLowerCase()
+      : null;
+  const suggestedOwner =
+    typeof raw.suggestedOwner === 'string' ? raw.suggestedOwner : null;
   return {
     ...raw,
-    issueTitle: typeof raw.issueTitle === 'string' && raw.issueTitle.trim() ? raw.issueTitle.trim() : null,
-    businessImpact: typeof raw.businessImpact === 'string' ? raw.businessImpact : '',
-    suggestedSeverity: suggestedSeverity && VALID_SEVERITIES.has(suggestedSeverity) ? suggestedSeverity : null,
-    suggestedOwner: suggestedOwner && availableDepartments.includes(suggestedOwner) ? suggestedOwner : null,
+    issueTitle:
+      typeof raw.issueTitle === 'string' && raw.issueTitle.trim()
+        ? raw.issueTitle.trim()
+        : null,
+    businessImpact:
+      typeof raw.businessImpact === 'string' ? raw.businessImpact : '',
+    suggestedSeverity:
+      suggestedSeverity && VALID_SEVERITIES.has(suggestedSeverity)
+        ? suggestedSeverity
+        : null,
+    suggestedOwner:
+      suggestedOwner && availableDepartments.includes(suggestedOwner)
+        ? suggestedOwner
+        : null,
   };
 }
 
@@ -121,15 +156,22 @@ export class ContradictionService {
   ) {}
 
   /** Compares this concept's subject-role claims across documents and writes any genuine Contradiction rows found. */
-  async detectForConcept(conceptId: string, organizationId: string): Promise<number> {
+  async detectForConcept(
+    conceptId: string,
+    organizationId: string,
+  ): Promise<number> {
     // Verifies the concept belongs to the caller's org before doing anything -- this is the
     // one place cross-*document* comparison is deliberate by design, so the org boundary
     // matters more here than anywhere else in the pipeline.
-    const concept = await this.tenantPrisma.concept.findUniqueOrThrow({ where: { id: conceptId, organizationId } });
+    const concept = await this.tenantPrisma.concept.findUniqueOrThrow({
+      where: { id: conceptId, organizationId },
+    });
 
     const conceptClaims = await this.prisma.conceptClaim.findMany({
       where: { conceptId, role: 'subject' },
-      include: { claim: { include: { chunk: { include: { document: true } } } } },
+      include: {
+        claim: { include: { chunk: { include: { document: true } } } },
+      },
     });
 
     const claims: ClaimForComparison[] = conceptClaims.map((cc) => cc.claim);
@@ -138,10 +180,17 @@ export class ContradictionService {
 
     // Organization isn't tenant-scoped in the extension's sense (queried by its own id, not a
     // foreign organizationId) -- same pattern as AuditRunsService.getOrganizationName.
-    const org = await this.tenantPrisma.organization.findUnique({ where: { id: organizationId }, select: { departments: true } });
+    const org = await this.tenantPrisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { departments: true },
+    });
     const availableDepartments = org?.departments ?? [];
 
-    const decisions = await this.askForContradictions(concept.name, claims, availableDepartments);
+    const decisions = await this.askForContradictions(
+      concept.name,
+      claims,
+      availableDepartments,
+    );
 
     let created = 0;
     for (const decision of decisions) {
@@ -155,7 +204,15 @@ export class ContradictionService {
         isSubsetText(claimA.text, claimB.text)
       )
         continue;
-      if (await this.createContradictionIfNew(conceptId, claimA.id, claimB.id, decision, organizationId)) {
+      if (
+        await this.createContradictionIfNew(
+          conceptId,
+          claimA.id,
+          claimB.id,
+          decision,
+          organizationId,
+        )
+      ) {
         created++;
       }
     }
@@ -211,24 +268,42 @@ export class ContradictionService {
         DETECT_CONTRADICTIONS_SYSTEM_PROMPT,
       );
       const claimList = claims
-        .map((c, i) => `${i}. [Document: "${c.chunk.document.title}"] ${c.subject} -- ${c.predicate} --> ${c.object} (source: "${c.text}")`)
+        .map(
+          (c, i) =>
+            `${i}. [Document: "${c.chunk.document.title}"] ${c.subject} -- ${c.predicate} --> ${c.object} (source: "${c.text}")`,
+        )
         .join('\n');
-      const departmentsList = availableDepartments.length > 0 ? availableDepartments.join(', ') : '(none configured)';
+      const departmentsList =
+        availableDepartments.length > 0
+          ? availableDepartments.join(', ')
+          : '(none configured)';
       const userMessage = `Claims about "${conceptName}":\n${claimList}\n\nAvailable departments: ${departmentsList}`;
 
       // Throws on malformed/non-array JSON so completeJson retries with a fresh completion --
       // same "re-sample rather than fight the model's output shape" approach as claim extraction.
-      const rawDecisions = await this.llm.completeJson(systemPrompt, userMessage, (raw) => {
-        const parsed: unknown = JSON.parse(stripCodeFences(raw));
-        if (!Array.isArray(parsed)) throw new Error('Contradiction detection response was not a JSON array');
-        return parsed.filter(isRawContradictionDecision) as (RawContradictionDecision & Record<string, unknown>)[];
-      });
+      const rawDecisions = await this.llm.completeJson(
+        systemPrompt,
+        userMessage,
+        (raw) => {
+          const parsed: unknown = JSON.parse(stripCodeFences(raw));
+          if (!Array.isArray(parsed))
+            throw new Error(
+              'Contradiction detection response was not a JSON array',
+            );
+          return parsed.filter(
+            isRawContradictionDecision,
+          ) as (RawContradictionDecision & Record<string, unknown>)[];
+        },
+      );
       // A blank/whitespace-only explanation is dropped here too -- the project's hard rule is
       // that every stored contradiction must include an attempted explanation, never just a
       // bare flag. isRawContradictionDecision only checks explanation is a string, not that
       // it's non-empty, so without this a decision like {claimAIndex, claimBIndex,
       // explanation: ""} would otherwise pass through and get persisted.
-      const genuine = rawDecisions.filter((d) => !isSelfReportedNonContradiction(d) && d.explanation.trim().length > 0);
+      const genuine = rawDecisions.filter(
+        (d) =>
+          !isSelfReportedNonContradiction(d) && d.explanation.trim().length > 0,
+      );
       if (genuine.length < rawDecisions.length) {
         this.logger.warn(
           `Dropped ${rawDecisions.length - genuine.length} non-genuine decision(s) for concept "${conceptName}" -- self-reported non-contradiction or missing explanation.`,
@@ -236,7 +311,9 @@ export class ContradictionService {
       }
       return genuine.map((d) => normalizeDecision(d, availableDepartments));
     } catch (err) {
-      this.logger.warn(`Contradiction comparison failed for concept "${conceptName}": ${(err as Error).message}`);
+      this.logger.warn(
+        `Contradiction comparison failed for concept "${conceptName}": ${(err as Error).message}`,
+      );
       return [];
     }
   }

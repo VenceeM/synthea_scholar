@@ -25,7 +25,12 @@ export class LlmService implements LlmProvider {
     geminiProvider: GeminiLlmProvider,
   ) {
     const providerName = config.get<string>('LLM_PROVIDER') ?? 'claude';
-    this.provider = providerName === 'ollama' ? ollamaProvider : providerName === 'gemini' ? geminiProvider : claudeProvider;
+    this.provider =
+      providerName === 'ollama'
+        ? ollamaProvider
+        : providerName === 'gemini'
+          ? geminiProvider
+          : claudeProvider;
   }
 
   // Concurrent callers (e.g. a member's query landing mid-ingestion) can collide on a
@@ -41,9 +46,14 @@ export class LlmService implements LlmProvider {
       } catch (err) {
         lastError = err;
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`LLM call attempt ${attempt}/${MAX_RETRIES} failed: ${message}`);
+        this.logger.warn(
+          `LLM call attempt ${attempt}/${MAX_RETRIES} failed: ${message}`,
+        );
         if (attempt < MAX_RETRIES) {
-          const delay = err instanceof RateLimitError ? err.retryAfterMs : RETRY_BASE_DELAY_MS * attempt;
+          const delay =
+            err instanceof RateLimitError
+              ? err.retryAfterMs
+              : RETRY_BASE_DELAY_MS * attempt;
           this.logger.warn(`Retrying in ${delay}ms`);
           await sleep(delay);
         }
@@ -59,7 +69,12 @@ export class LlmService implements LlmProvider {
   // every prompt whose schema is a top-level array (ExtractClaims, DetectContradictions) --
   // confirmed by replay, one response wrapped the whole array as a string value inside a bogus
   // object. Re-sampling the whole completion is shape-agnostic and doesn't fight the prompt.
-  async completeJson<T>(systemPrompt: string, userMessage: string, parse: (raw: string) => T, maxAttempts = 2): Promise<T> {
+  async completeJson<T>(
+    systemPrompt: string,
+    userMessage: string,
+    parse: (raw: string) => T,
+    maxAttempts = 2,
+  ): Promise<T> {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const raw = await this.complete(systemPrompt, userMessage);
@@ -68,7 +83,9 @@ export class LlmService implements LlmProvider {
       } catch (err) {
         lastError = err;
         const message = err instanceof Error ? err.message : String(err);
-        this.logger.warn(`LLM JSON parse attempt ${attempt}/${maxAttempts} failed: ${message}`);
+        this.logger.warn(
+          `LLM JSON parse attempt ${attempt}/${maxAttempts} failed: ${message}`,
+        );
       }
     }
     throw lastError;

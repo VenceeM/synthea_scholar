@@ -55,7 +55,11 @@ export class RetrievalService {
     private readonly embedding: EmbeddingService,
   ) {}
 
-  async retrieve(question: string, organizationId: string, canSeePrivate: boolean): Promise<RetrievalResult> {
+  async retrieve(
+    question: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<RetrievalResult> {
     const [queryEmbedding] = await this.embedding.embedTexts([question]);
     const vectorLiteral = `[${queryEmbedding.join(',')}]`;
 
@@ -79,17 +83,34 @@ export class RetrievalService {
     // corpus has many near-duplicate documents (e.g. templated policy docs whose embeddings
     // cluster tightly) -- if the question names a document by its exact title, pull its
     // chunks in regardless of where they land in the vector ranking.
-    const namedDocumentChunkIds = await this.findChunkIdsForNamedDocuments(question, organizationId, canSeePrivate);
+    const namedDocumentChunkIds = await this.findChunkIdsForNamedDocuments(
+      question,
+      organizationId,
+      canSeePrivate,
+    );
 
-    const chunkIds = [...new Set([...topChunks.map((c) => c.id), ...namedDocumentChunkIds])];
+    const chunkIds = [
+      ...new Set([...topChunks.map((c) => c.id), ...namedDocumentChunkIds]),
+    ];
     if (chunkIds.length === 0) {
-      return { chunkCount: 0, claims: [], concepts: [], relationships: [], contradictions: [] };
+      return {
+        chunkCount: 0,
+        claims: [],
+        concepts: [],
+        relationships: [],
+        contradictions: [],
+      };
     }
 
     const claimRows = await this.prisma.claim.findMany({
       where: {
         chunkId: { in: chunkIds },
-        chunk: { document: { organizationId, isPrivate: canSeePrivate ? undefined : false } },
+        chunk: {
+          document: {
+            organizationId,
+            isPrivate: canSeePrivate ? undefined : false,
+          },
+        },
       },
       include: { chunk: { include: { document: true } }, concepts: true },
     });
@@ -104,25 +125,39 @@ export class RetrievalService {
       documentTitle: c.chunk.document.title,
     }));
 
-    const conceptIds = [...new Set(claimRows.flatMap((c) => c.concepts.map((cc) => cc.conceptId)))];
+    const conceptIds = [
+      ...new Set(
+        claimRows.flatMap((c) => c.concepts.map((cc) => cc.conceptId)),
+      ),
+    ];
 
     const concepts =
       conceptIds.length > 0
-        ? await this.tenantPrisma.concept.findMany({ where: { id: { in: conceptIds }, organizationId } })
+        ? await this.tenantPrisma.concept.findMany({
+            where: { id: { in: conceptIds }, organizationId },
+          })
         : [];
 
     const relationshipRows =
       conceptIds.length > 0
         ? await this.tenantPrisma.relationship.findMany({
-            where: { organizationId, OR: [{ fromId: { in: conceptIds } }, { toId: { in: conceptIds } }] },
+            where: {
+              organizationId,
+              OR: [
+                { fromId: { in: conceptIds } },
+                { toId: { in: conceptIds } },
+              ],
+            },
             include: { from: true, to: true },
           })
         : [];
-    const relationships: RetrievedRelationship[] = relationshipRows.map((r) => ({
-      fromName: r.from.name,
-      label: r.label,
-      toName: r.to.name,
-    }));
+    const relationships: RetrievedRelationship[] = relationshipRows.map(
+      (r) => ({
+        fromName: r.from.name,
+        label: r.label,
+        toName: r.to.name,
+      }),
+    );
 
     const contradictionRows =
       conceptIds.length > 0
@@ -130,10 +165,18 @@ export class RetrievalService {
             // 'under_review' is still an active, unresolved conflict (usually the very next
             // state after detection, once an owner starts triaging it) -- only 'resolved'/
             // 'ignored' are settled and should stop surfacing here.
-            where: { conceptId: { in: conceptIds }, status: { notIn: ['resolved', 'ignored'] }, organizationId },
+            where: {
+              conceptId: { in: conceptIds },
+              status: { notIn: ['resolved', 'ignored'] },
+              organizationId,
+            },
           })
         : [];
-    const contradictions = await this.hydrateContradictions(contradictionRows, organizationId, canSeePrivate);
+    const contradictions = await this.hydrateContradictions(
+      contradictionRows,
+      organizationId,
+      canSeePrivate,
+    );
 
     return {
       chunkCount: chunkIds.length,
@@ -158,7 +201,9 @@ export class RetrievalService {
       select: { id: true, title: true },
     });
     const lowerQuestion = question.toLowerCase();
-    const matchedDocumentIds = documents.filter((d) => lowerQuestion.includes(d.title.toLowerCase())).map((d) => d.id);
+    const matchedDocumentIds = documents
+      .filter((d) => lowerQuestion.includes(d.title.toLowerCase()))
+      .map((d) => d.id);
     if (matchedDocumentIds.length === 0) return [];
 
     const chunks = await this.prisma.chunk.findMany({
@@ -182,7 +227,11 @@ export class RetrievalService {
   ): Promise<RetrievedContradiction[]> {
     if (ids.length === 0) return [];
     const rows = await this.tenantPrisma.contradiction.findMany({
-      where: { id: { in: ids }, status: { notIn: ['resolved', 'ignored'] }, organizationId },
+      where: {
+        id: { in: ids },
+        status: { notIn: ['resolved', 'ignored'] },
+        organizationId,
+      },
     });
     return this.hydrateContradictions(rows, organizationId, canSeePrivate);
   }
@@ -191,17 +240,28 @@ export class RetrievalService {
   // concept name and both claims' text/document, and drops any contradiction touching a
   // private document the caller can't see.
   private async hydrateContradictions(
-    rows: { id: string; conceptId: string; explanation: string | null; severity: string | null; claimAId: string; claimBId: string }[],
+    rows: {
+      id: string;
+      conceptId: string;
+      explanation: string | null;
+      severity: string | null;
+      claimAId: string;
+      claimBId: string;
+    }[],
     organizationId: string,
     canSeePrivate: boolean,
   ): Promise<RetrievedContradiction[]> {
     if (rows.length === 0) return [];
 
     const conceptIds = [...new Set(rows.map((r) => r.conceptId))];
-    const concepts = await this.tenantPrisma.concept.findMany({ where: { id: { in: conceptIds }, organizationId } });
+    const concepts = await this.tenantPrisma.concept.findMany({
+      where: { id: { in: conceptIds }, organizationId },
+    });
     const conceptNameById = new Map(concepts.map((c) => [c.id, c.name]));
 
-    const claimIds = [...new Set(rows.flatMap((r) => [r.claimAId, r.claimBId]))];
+    const claimIds = [
+      ...new Set(rows.flatMap((r) => [r.claimAId, r.claimBId])),
+    ];
     const claims = await this.prisma.claim.findMany({
       where: { id: { in: claimIds } },
       include: { chunk: { include: { document: true } } },
@@ -255,7 +315,9 @@ export class RetrievalService {
 
     // Same by-hand org + privacy scoping as retrieve() above -- raw SQL bypasses the Prisma
     // tenant-scope extension entirely, so this must be replicated exactly here too.
-    return this.prisma.$queryRawUnsafe<{ id: string; title: string; distance: number }[]>(
+    return this.prisma.$queryRawUnsafe<
+      { id: string; title: string; distance: number }[]
+    >(
       `SELECT d.id, d.title, MIN(c.embedding <=> $1::vector) AS distance
        FROM "Chunk" c
        JOIN "Document" d ON d.id = c."documentId"

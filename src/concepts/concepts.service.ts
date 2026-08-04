@@ -15,7 +15,13 @@ export interface ConceptSummary {
 
 export interface ConceptGraph {
   nodes: { id: string; name: string; aliases: string[] }[];
-  edges: { id: string; fromId: string; toId: string; label: string; sourceClaims: string[] }[];
+  edges: {
+    id: string;
+    fromId: string;
+    toId: string;
+    label: string;
+    sourceClaims: string[];
+  }[];
 }
 
 export interface ConceptImpact {
@@ -46,19 +52,32 @@ export class ConceptsService {
   ): Promise<ConceptSummary[]> {
     const andConditions: Prisma.ConceptWhereInput[] = [];
     if (documentIds && documentIds.length > 0) {
-      andConditions.push({ claims: { some: { claim: { chunk: { documentId: { in: documentIds } } } } } });
+      andConditions.push({
+        claims: {
+          some: { claim: { chunk: { documentId: { in: documentIds } } } },
+        },
+      });
     }
     if (!canSeePrivate) {
       andConditions.push(NON_PRIVATE_CLAIM_FILTER);
     }
 
     const concepts = await this.tenantPrisma.concept.findMany({
-      where: { organizationId, ...(andConditions.length > 0 ? { AND: andConditions } : {}) },
+      where: {
+        organizationId,
+        ...(andConditions.length > 0 ? { AND: andConditions } : {}),
+      },
       include: {
         // Filtered relation count: don't reveal "there are N claims" when some are private.
         _count: {
           select: {
-            claims: canSeePrivate ? true : { where: { claim: { chunk: { document: { isPrivate: false } } } } },
+            claims: canSeePrivate
+              ? true
+              : {
+                  where: {
+                    claim: { chunk: { document: { isPrivate: false } } },
+                  },
+                },
           },
         },
       },
@@ -76,12 +95,19 @@ export class ConceptsService {
     }));
   }
 
-  async getGraph(conceptId: string, hops: number, organizationId: string, canSeePrivate: boolean): Promise<ConceptGraph> {
+  async getGraph(
+    conceptId: string,
+    hops: number,
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<ConceptGraph> {
     // 404s a private-only concept exactly like a wrong-org one -- no existence leak.
     // findFirst (not findUnique) since the "≥1 non-private claim" check is an arbitrary
     // relation filter, not just an extra scalar alongside the unique id.
     const rootConcept = canSeePrivate
-      ? await this.tenantPrisma.concept.findUnique({ where: orgScopedId(conceptId, organizationId) })
+      ? await this.tenantPrisma.concept.findUnique({
+          where: orgScopedId(conceptId, organizationId),
+        })
       : await this.tenantPrisma.concept.findFirst({
           where: { id: conceptId, organizationId, ...NON_PRIVATE_CLAIM_FILTER },
         });
@@ -89,12 +115,21 @@ export class ConceptsService {
 
     const visitedConceptIds = new Set<string>([conceptId]);
     const visitedRelationshipIds = new Set<string>();
-    const relationships: { id: string; fromId: string; toId: string; label: string; sourceClaims: string[] }[] = [];
+    const relationships: {
+      id: string;
+      fromId: string;
+      toId: string;
+      label: string;
+      sourceClaims: string[];
+    }[] = [];
 
     let frontier = [conceptId];
     for (let hop = 0; hop < hops && frontier.length > 0; hop++) {
       const rels = await this.tenantPrisma.relationship.findMany({
-        where: { organizationId, OR: [{ fromId: { in: frontier } }, { toId: { in: frontier } }] },
+        where: {
+          organizationId,
+          OR: [{ fromId: { in: frontier } }, { toId: { in: frontier } }],
+        },
       });
 
       const nextFrontier: string[] = [];
@@ -119,18 +154,25 @@ export class ConceptsService {
     // to a claim quote -- keep it if it has at least one non-private source claim.
     let visibleRelationships = relationships;
     if (!canSeePrivate) {
-      const allSourceClaimIds = [...new Set(relationships.flatMap((r) => r.sourceClaims))];
+      const allSourceClaimIds = [
+        ...new Set(relationships.flatMap((r) => r.sourceClaims)),
+      ];
       const privateClaimIds = allSourceClaimIds.length
         ? new Set(
             (
               await this.prisma.claim.findMany({
-                where: { id: { in: allSourceClaimIds }, chunk: { document: { isPrivate: true } } },
+                where: {
+                  id: { in: allSourceClaimIds },
+                  chunk: { document: { isPrivate: true } },
+                },
                 select: { id: true },
               })
             ).map((c) => c.id),
           )
         : new Set<string>();
-      visibleRelationships = relationships.filter((r) => r.sourceClaims.some((id) => !privateClaimIds.has(id)));
+      visibleRelationships = relationships.filter((r) =>
+        r.sourceClaims.some((id) => !privateClaimIds.has(id)),
+      );
     }
 
     const concepts = await this.tenantPrisma.concept.findMany({
@@ -145,10 +187,16 @@ export class ConceptsService {
     // that got excluded here (private-only). Drop any edge referencing a missing node --
     // otherwise the response discloses "a private concept exists and is connected here."
     const nodeIds = new Set(concepts.map((c) => c.id));
-    const finalRelationships = visibleRelationships.filter((r) => nodeIds.has(r.fromId) && nodeIds.has(r.toId));
+    const finalRelationships = visibleRelationships.filter(
+      (r) => nodeIds.has(r.fromId) && nodeIds.has(r.toId),
+    );
 
     return {
-      nodes: concepts.map((c) => ({ id: c.id, name: c.name, aliases: c.aliases })),
+      nodes: concepts.map((c) => ({
+        id: c.id,
+        name: c.name,
+        aliases: c.aliases,
+      })),
       edges: finalRelationships,
     };
   }
@@ -158,17 +206,34 @@ export class ConceptsService {
    * concept -- direct impact only, not a transitive/cascading walk through related concepts
    * (same "direct, not fabricated" convention as Audit Center's scope filtering).
    */
-  async getImpact(conceptId: string, organizationId: string, canSeePrivate: boolean): Promise<ConceptImpact> {
+  async getImpact(
+    conceptId: string,
+    organizationId: string,
+    canSeePrivate: boolean,
+  ): Promise<ConceptImpact> {
     // Same 404-a-private-only-concept-like-wrong-org convention as getGraph.
     const concept = canSeePrivate
-      ? await this.tenantPrisma.concept.findUnique({ where: orgScopedId(conceptId, organizationId) })
-      : await this.tenantPrisma.concept.findFirst({ where: { id: conceptId, organizationId, ...NON_PRIVATE_CLAIM_FILTER } });
+      ? await this.tenantPrisma.concept.findUnique({
+          where: orgScopedId(conceptId, organizationId),
+        })
+      : await this.tenantPrisma.concept.findFirst({
+          where: { id: conceptId, organizationId, ...NON_PRIVATE_CLAIM_FILTER },
+        });
     if (!concept) throw new NotFoundException('Concept not found');
 
     const conceptClaims = await this.tenantPrisma.conceptClaim.findMany({
       where: { conceptId },
       select: {
-        claim: { select: { chunk: { select: { documentId: true, document: { select: { title: true, isPrivate: true } } } } } },
+        claim: {
+          select: {
+            chunk: {
+              select: {
+                documentId: true,
+                document: { select: { title: true, isPrivate: true } },
+              },
+            },
+          },
+        },
       },
     });
 
@@ -176,7 +241,11 @@ export class ConceptsService {
     for (const cc of conceptClaims) {
       const { documentId, document } = cc.claim.chunk;
       if (!canSeePrivate && document.isPrivate) continue;
-      if (!documentsById.has(documentId)) documentsById.set(documentId, { id: documentId, title: document.title });
+      if (!documentsById.has(documentId))
+        documentsById.set(documentId, {
+          id: documentId,
+          title: document.title,
+        });
     }
 
     const documents = [...documentsById.values()];

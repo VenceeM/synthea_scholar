@@ -1,4 +1,10 @@
-import { ArrayNotEmpty, IsIn, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  ArrayNotEmpty,
+  IsIn,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import { API_KEY_SCOPES } from '../api-key-scopes';
 
 export class CreateApiKeyDto {

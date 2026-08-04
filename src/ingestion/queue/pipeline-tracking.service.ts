@@ -27,7 +27,11 @@ export class PipelineTrackingService {
     return this.prisma.tool.create({ data: { name } });
   }
 
-  async startToolCall(executionId: string, toolName: string, input?: Prisma.InputJsonValue) {
+  async startToolCall(
+    executionId: string,
+    toolName: string,
+    input?: Prisma.InputJsonValue,
+  ) {
     const tool = await this.getOrCreateTool(toolName);
     return this.prisma.toolCall.create({
       data: { executionId, toolId: tool.id, status: 'running', input },
@@ -59,7 +63,11 @@ export class PipelineTrackingService {
     });
   }
 
-  async failExecution(executionId: string, error: string, organizationId: string) {
+  async failExecution(
+    executionId: string,
+    error: string,
+    organizationId: string,
+  ) {
     const execution = await this.prisma.execution.update({
       where: { id: executionId },
       data: { status: 'failed', error, finishedAt: new Date() },
@@ -70,7 +78,14 @@ export class PipelineTrackingService {
     });
   }
 
-  async log(level: 'info' | 'warn' | 'error', message: string, metadata: Prisma.InputJsonValue, executionId?: string) {
-    await this.prisma.log.create({ data: { level, message, metadata, executionId } });
+  async log(
+    level: 'info' | 'warn' | 'error',
+    message: string,
+    metadata: Prisma.InputJsonValue,
+    executionId?: string,
+  ) {
+    await this.prisma.log.create({
+      data: { level, message, metadata, executionId },
+    });
   }
 }

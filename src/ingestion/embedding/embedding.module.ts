@@ -7,7 +7,12 @@ import { GeminiEmbeddingProvider } from './providers/gemini-embedding.provider';
 // Standalone so both IngestionModule and ExtractionModule can depend on it without
 // a circular module dependency (Ingestion also depends on Extraction to chain jobs).
 @Module({
-  providers: [EmbeddingService, VoyageEmbeddingProvider, OllamaEmbeddingProvider, GeminiEmbeddingProvider],
+  providers: [
+    EmbeddingService,
+    VoyageEmbeddingProvider,
+    OllamaEmbeddingProvider,
+    GeminiEmbeddingProvider,
+  ],
   exports: [EmbeddingService],
 })
 export class EmbeddingModule {}

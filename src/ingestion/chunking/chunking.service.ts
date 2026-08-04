@@ -22,14 +22,21 @@ function buildAtoms(text: string): Atom[] {
     }
     // paragraph too large to keep whole -- split by sentence so it can be packed across chunks
     const sentences = splitIntoSentences(paragraph);
-    sentences.forEach((sentence, i) => atoms.push({ text: sentence, startsParagraph: i === 0 }));
+    sentences.forEach((sentence, i) =>
+      atoms.push({ text: sentence, startsParagraph: i === 0 }),
+    );
   }
 
   return atoms;
 }
 
 function joinAtoms(atoms: Atom[]): string {
-  return atoms.map((atom, i) => (i === 0 ? '' : atom.startsParagraph ? '\n\n' : ' ') + atom.text).join('');
+  return atoms
+    .map(
+      (atom, i) =>
+        (i === 0 ? '' : atom.startsParagraph ? '\n\n' : ' ') + atom.text,
+    )
+    .join('');
 }
 
 function takeTrailingOverlap(atoms: Atom[], overlapChars: number): Atom[] {
@@ -45,7 +52,10 @@ function takeTrailingOverlap(atoms: Atom[], overlapChars: number): Atom[] {
 @Injectable()
 export class ChunkingService {
   /** Paragraph/sentence-aware chunking: merges small paragraphs up to a target size, never splits mid-sentence. */
-  chunkText(text: string, options?: { targetChars?: number; overlapChars?: number }): string[] {
+  chunkText(
+    text: string,
+    options?: { targetChars?: number; overlapChars?: number },
+  ): string[] {
     const targetChars = options?.targetChars ?? TARGET_CHARS;
     const overlapChars = options?.overlapChars ?? OVERLAP_CHARS;
 

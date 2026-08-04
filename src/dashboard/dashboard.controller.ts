@@ -1,4 +1,10 @@
 import { Controller, Get, UseGuards } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiSecurity,
+  ApiTags,
+} from '@nestjs/swagger';
 import { DashboardService } from './dashboard.service';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -9,6 +15,9 @@ import type { AuthenticatedUser } from '../auth/decorators/current-user.decorato
 import { canSeePrivateDocuments } from '../auth/can-see-private-documents.util';
 
 // Owner-only entirely -- members are restricted to Query, per product decision.
+@ApiTags('dashboard')
+@ApiBearerAuth('jwt')
+@ApiSecurity('api-key')
 @Controller('dashboard')
 @UseGuards(RolesGuard, ScopesGuard)
 @Roles('owner')
@@ -16,8 +25,12 @@ import { canSeePrivateDocuments } from '../auth/can-see-private-documents.util';
 export class DashboardController {
   constructor(private readonly dashboard: DashboardService) {}
 
+  @ApiOperation({ summary: 'Get Executive Dashboard summary stats' })
   @Get('stats')
   async stats(@CurrentUser() user: AuthenticatedUser) {
-    return this.dashboard.getStats(user.organizationId, canSeePrivateDocuments(user));
+    return this.dashboard.getStats(
+      user.organizationId,
+      canSeePrivateDocuments(user),
+    );
   }
 }

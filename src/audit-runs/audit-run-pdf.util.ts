@@ -32,14 +32,24 @@ function healthLabel(score: number | null): string {
   return 'At risk';
 }
 
-const SEVERITY_COLOR: Record<string, string> = { critical: COLORS.red, high: COLORS.red, medium: COLORS.amber, low: COLORS.faint };
+const SEVERITY_COLOR: Record<string, string> = {
+  critical: COLORS.red,
+  high: COLORS.red,
+  medium: COLORS.amber,
+  low: COLORS.faint,
+};
 function severityColor(s: string | null | undefined): string {
   return s ? (SEVERITY_COLOR[s] ?? COLORS.faint) : COLORS.faint;
 }
 function severityLabel(s: string | null | undefined): string {
   return s ? s[0].toUpperCase() + s.slice(1) : 'Unrated';
 }
-const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+const SEVERITY_RANK: Record<string, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
 function severityRank(s: string | null | undefined): number {
   return s ? (SEVERITY_RANK[s] ?? 0) : 0;
 }
@@ -51,15 +61,25 @@ function isUrgent(s: string | null | undefined): boolean {
 // conflate a suggestion with a decision" rule as severity. A real person assigned to a
 // contradiction outranks a free-text department, which outranks the suggestion; the
 // suggestion is labeled explicitly as such since it was never actually assigned by anyone.
-function ownerLabel(assignedUserEmail: string | null, assignedOwner: string | null, suggestedOwner: string | null): string | null {
-  if (assignedUserEmail) return assignedOwner ? `${assignedUserEmail} (${assignedOwner})` : assignedUserEmail;
+function ownerLabel(
+  assignedUserEmail: string | null,
+  assignedOwner: string | null,
+  suggestedOwner: string | null,
+): string | null {
+  if (assignedUserEmail)
+    return assignedOwner
+      ? `${assignedUserEmail} (${assignedOwner})`
+      : assignedUserEmail;
   if (assignedOwner) return assignedOwner;
-  if (suggestedOwner) return `${suggestedOwner} (AI-suggested, not yet assigned)`;
+  if (suggestedOwner)
+    return `${suggestedOwner} (AI-suggested, not yet assigned)`;
   return null;
 }
 
 function scopeDescription(run: AuditRunDetail): string {
-  return run.scope === 'all' ? 'Entire Knowledge Base' : `${run.documentIds.length} selected document(s)`;
+  return run.scope === 'all'
+    ? 'Entire Knowledge Base'
+    : `${run.documentIds.length} selected document(s)`;
 }
 
 interface TopRisk {
@@ -68,18 +88,25 @@ interface TopRisk {
 }
 
 function countCriticalFindings(run: AuditRunDetail): number {
-  const fromContradictions = run.contradictions.filter((c) => isUrgent(c.severity ?? c.suggestedSeverity)).length;
+  const fromContradictions = run.contradictions.filter((c) =>
+    isUrgent(c.severity ?? c.suggestedSeverity),
+  ).length;
   const fromGaps = run.gaps.filter((g) => isUrgent(g.severity)).length;
   return fromContradictions + fromGaps;
 }
 
 function buildTopRisks(run: AuditRunDetail, limit = 10): TopRisk[] {
   const fromContradictions: TopRisk[] = run.contradictions.map((c) => ({
-    label: c.issueTitle ?? (c.concept?.name ? `${c.concept.name} Conflict` : 'Unnamed Conflict'),
+    label:
+      c.issueTitle ??
+      (c.concept?.name ? `${c.concept.name} Conflict` : 'Unnamed Conflict'),
     severity: c.severity ?? c.suggestedSeverity,
   }));
   const fromGaps: TopRisk[] = run.gaps.map((g) => ({
-    label: g.occurrenceCount > 1 ? `${g.findingTitle} (asked ${g.occurrenceCount}×)` : g.findingTitle,
+    label:
+      g.occurrenceCount > 1
+        ? `${g.findingTitle} (asked ${g.occurrenceCount}×)`
+        : g.findingTitle,
     severity: g.severity,
   }));
   // No severity rating exists for outdated documents (unlike contradictions/gaps, this
@@ -100,7 +127,11 @@ function buildTopRisks(run: AuditRunDetail, limit = 10): TopRisk[] {
  * option, which (at least combined with `lineBreak: false`) was observed to wrap onto a second
  * line instead of truncating, overflowing the fixed-height table row it was drawn into.
  */
-function fitToWidth(doc: PDFKit.PDFDocument, text: string, maxWidth: number): string {
+function fitToWidth(
+  doc: PDFKit.PDFDocument,
+  text: string,
+  maxWidth: number,
+): string {
   if (doc.widthOfString(text) <= maxWidth) return text;
   let low = 0;
   let high = text.length;
@@ -119,13 +150,31 @@ function fitToWidth(doc: PDFKit.PDFDocument, text: string, maxWidth: number): st
  * "unchanged") sidesteps font coverage entirely. Returns the arrow's width so the caller can
  * advance its cursor.
  */
-function drawTrendArrow(doc: PDFKit.PDFDocument, x: number, centerY: number, direction: 'down' | 'up' | 'flat', color: string): number {
+function drawTrendArrow(
+  doc: PDFKit.PDFDocument,
+  x: number,
+  centerY: number,
+  direction: 'down' | 'up' | 'flat',
+  color: string,
+): number {
   const size = 8;
   doc.fillColor(color);
   if (direction === 'down') {
-    doc.polygon([x, centerY - size / 2], [x + size, centerY - size / 2], [x + size / 2, centerY + size / 2]).fill();
+    doc
+      .polygon(
+        [x, centerY - size / 2],
+        [x + size, centerY - size / 2],
+        [x + size / 2, centerY + size / 2],
+      )
+      .fill();
   } else if (direction === 'up') {
-    doc.polygon([x, centerY + size / 2], [x + size, centerY + size / 2], [x + size / 2, centerY - size / 2]).fill();
+    doc
+      .polygon(
+        [x, centerY + size / 2],
+        [x + size, centerY + size / 2],
+        [x + size / 2, centerY - size / 2],
+      )
+      .fill();
   } else {
     doc.rect(x, centerY - 1, size, 2).fill();
   }
@@ -137,19 +186,52 @@ function formatShortDate(d: Date): string {
 }
 
 /** Draws the shared masthead: brand mark, report title, and audit/date metadata line. */
-function drawBrandHeader(doc: PDFKit.PDFDocument, run: AuditRunDetail, organizationName: string | undefined, contentWidth: number): void {
-  doc.fillColor(COLORS.accent).font('Helvetica-Bold').fontSize(9).text('SYNTHEA SCHOLAR', MARGIN, MARGIN, { characterSpacing: 1.2 });
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(20).text('Knowledge Audit Report', MARGIN, doc.y + 2, { width: contentWidth });
-  const metaParts = [organizationName, `Audit #${run.number}`, `Generated ${run.createdAt.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}`].filter(Boolean);
-  doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9).text(metaParts.join('   ·   '), MARGIN, doc.y + 4, { width: contentWidth });
+function drawBrandHeader(
+  doc: PDFKit.PDFDocument,
+  run: AuditRunDetail,
+  organizationName: string | undefined,
+  contentWidth: number,
+): void {
+  doc
+    .fillColor(COLORS.accent)
+    .font('Helvetica-Bold')
+    .fontSize(9)
+    .text('SYNTHEA SCHOLAR', MARGIN, MARGIN, { characterSpacing: 1.2 });
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(20)
+    .text('Knowledge Audit Report', MARGIN, doc.y + 2, { width: contentWidth });
+  const metaParts = [
+    organizationName,
+    `Audit #${run.number}`,
+    `Generated ${run.createdAt.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}`,
+  ].filter(Boolean);
+  doc
+    .fillColor(COLORS.muted)
+    .font('Helvetica')
+    .fontSize(9)
+    .text(metaParts.join('   ·   '), MARGIN, doc.y + 4, {
+      width: contentWidth,
+    });
 
   const ruleY = doc.y + 12;
-  doc.moveTo(MARGIN, ruleY).lineTo(MARGIN + contentWidth, ruleY).strokeColor(COLORS.border).lineWidth(1).stroke();
+  doc
+    .moveTo(MARGIN, ruleY)
+    .lineTo(MARGIN + contentWidth, ruleY)
+    .strokeColor(COLORS.border)
+    .lineWidth(1)
+    .stroke();
   doc.y = ruleY + 16;
   doc.x = MARGIN;
 }
 
-function drawComplianceMeta(doc: PDFKit.PDFDocument, run: AuditRunDetail, organizationName: string | undefined, contentWidth: number): void {
+function drawComplianceMeta(
+  doc: PDFKit.PDFDocument,
+  run: AuditRunDetail,
+  organizationName: string | undefined,
+  contentWidth: number,
+): void {
   const boxY = doc.y;
   const lines = [
     organizationName ? `Organization: ${organizationName}` : undefined,
@@ -159,36 +241,80 @@ function drawComplianceMeta(doc: PDFKit.PDFDocument, run: AuditRunDetail, organi
     `Generated: ${run.createdAt.toLocaleString()}`,
   ].filter((l): l is string => Boolean(l));
 
-  doc.roundedRect(MARGIN, boxY, contentWidth, 14 + lines.length * 13, 4).fillColor(COLORS.cardBg).fill();
+  doc
+    .roundedRect(MARGIN, boxY, contentWidth, 14 + lines.length * 13, 4)
+    .fillColor(COLORS.cardBg)
+    .fill();
   doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9);
   lines.forEach((line, i) => {
-    doc.text(line, MARGIN + 12, boxY + 8 + i * 13, { width: contentWidth - 24 });
+    doc.text(line, MARGIN + 12, boxY + 8 + i * 13, {
+      width: contentWidth - 24,
+    });
   });
   doc.y = boxY + 14 + lines.length * 13 + 16;
   doc.x = MARGIN;
 }
 
 /** The hero element: one big colored percentage, minimal supporting text. */
-function drawHeroScore(doc: PDFKit.PDFDocument, run: AuditRunDetail, contentWidth: number): void {
+function drawHeroScore(
+  doc: PDFKit.PDFDocument,
+  run: AuditRunDetail,
+  contentWidth: number,
+): void {
   const score = run.healthScore;
   const color = healthColor(score);
   const boxY = doc.y;
   const boxHeight = 108;
 
-  doc.roundedRect(MARGIN, boxY, contentWidth, boxHeight, 8).fillColor(COLORS.cardBg).fill();
-  doc.fillColor(COLORS.muted).font('Helvetica-Bold').fontSize(10).text('KNOWLEDGE HEALTH SCORE', MARGIN, boxY + 18, { width: contentWidth, align: 'center', characterSpacing: 1 });
-  doc.fillColor(color).font('Helvetica-Bold').fontSize(50).text(score !== null ? `${score}%` : '—', MARGIN, boxY + 34, { width: contentWidth, align: 'center' });
-  doc.fillColor(color).font('Helvetica-Bold').fontSize(11).text(healthLabel(score), MARGIN, boxY + 88, { width: contentWidth, align: 'center' });
+  doc
+    .roundedRect(MARGIN, boxY, contentWidth, boxHeight, 8)
+    .fillColor(COLORS.cardBg)
+    .fill();
+  doc
+    .fillColor(COLORS.muted)
+    .font('Helvetica-Bold')
+    .fontSize(10)
+    .text('KNOWLEDGE HEALTH SCORE', MARGIN, boxY + 18, {
+      width: contentWidth,
+      align: 'center',
+      characterSpacing: 1,
+    });
+  doc
+    .fillColor(color)
+    .font('Helvetica-Bold')
+    .fontSize(50)
+    .text(score !== null ? `${score}%` : '—', MARGIN, boxY + 34, {
+      width: contentWidth,
+      align: 'center',
+    });
+  doc
+    .fillColor(color)
+    .font('Helvetica-Bold')
+    .fontSize(11)
+    .text(healthLabel(score), MARGIN, boxY + 88, {
+      width: contentWidth,
+      align: 'center',
+    });
 
   doc.y = boxY + boxHeight + 20;
   doc.x = MARGIN;
 }
 
 /** "How did you get 57%?" -- the weighted factors behind the headline score, so it's defensible in a client meeting rather than an unexplained number. Skipped entirely on runs from before this field existed (nothing to show, not a zero). */
-function drawHealthScoreBreakdown(doc: PDFKit.PDFDocument, breakdown: AuditRunDetail['healthScoreBreakdown'], contentWidth: number): void {
+function drawHealthScoreBreakdown(
+  doc: PDFKit.PDFDocument,
+  breakdown: AuditRunDetail['healthScoreBreakdown'],
+  contentWidth: number,
+): void {
   if (breakdown.length === 0) return;
 
-  doc.fillColor(COLORS.muted).font('Helvetica-Bold').fontSize(9).text('HOW THIS SCORE WAS CALCULATED', MARGIN, doc.y, { characterSpacing: 0.75 });
+  doc
+    .fillColor(COLORS.muted)
+    .font('Helvetica-Bold')
+    .fontSize(9)
+    .text('HOW THIS SCORE WAS CALCULATED', MARGIN, doc.y, {
+      characterSpacing: 0.75,
+    });
   doc.y += 16;
   doc.x = MARGIN;
 
@@ -198,40 +324,88 @@ function drawHealthScoreBreakdown(doc: PDFKit.PDFDocument, breakdown: AuditRunDe
 
   for (const factor of breakdown) {
     doc.x = MARGIN;
-    doc.fillColor(COLORS.text).font('Helvetica').fontSize(9).text(
-      `${factor.label} (${factor.numerator}/${factor.denominator})`,
-      MARGIN,
-      doc.y,
-      { width: labelWidth, lineBreak: false },
-    );
+    doc
+      .fillColor(COLORS.text)
+      .font('Helvetica')
+      .fontSize(9)
+      .text(
+        `${factor.label} (${factor.numerator}/${factor.denominator})`,
+        MARGIN,
+        doc.y,
+        { width: labelWidth, lineBreak: false },
+      );
     const penalty = factor.penaltyPoints.toFixed(1);
-    doc.fillColor(factor.penaltyPoints > 0 ? COLORS.red : COLORS.muted).font('Helvetica-Bold').fontSize(9).text(
-      `-${penalty} pts`,
-      MARGIN + labelWidth,
-      doc.y,
-      { width: penaltyWidth, align: 'right' },
-    );
+    doc
+      .fillColor(factor.penaltyPoints > 0 ? COLORS.red : COLORS.muted)
+      .font('Helvetica-Bold')
+      .fontSize(9)
+      .text(`-${penalty} pts`, MARGIN + labelWidth, doc.y, {
+        width: penaltyWidth,
+        align: 'right',
+      });
     doc.y += rowHeight;
   }
 
-  doc.moveTo(MARGIN, doc.y).lineTo(MARGIN + contentWidth, doc.y).strokeColor(COLORS.border).lineWidth(1).stroke();
+  doc
+    .moveTo(MARGIN, doc.y)
+    .lineTo(MARGIN + contentWidth, doc.y)
+    .strokeColor(COLORS.border)
+    .lineWidth(1)
+    .stroke();
   doc.y += 6;
   doc.x = MARGIN;
   const totalPenalty = breakdown.reduce((sum, f) => sum + f.penaltyPoints, 0);
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(9).text('Final Score', MARGIN, doc.y, { width: labelWidth, lineBreak: false });
-  doc.text(`${Math.max(0, Math.min(100, Math.round(100 - totalPenalty)))}%`, MARGIN + labelWidth, doc.y, { width: penaltyWidth, align: 'right' });
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(9)
+    .text('Final Score', MARGIN, doc.y, {
+      width: labelWidth,
+      lineBreak: false,
+    });
+  doc.text(
+    `${Math.max(0, Math.min(100, Math.round(100 - totalPenalty)))}%`,
+    MARGIN + labelWidth,
+    doc.y,
+    { width: penaltyWidth, align: 'right' },
+  );
   doc.y += rowHeight + 12;
   doc.x = MARGIN;
 }
 
 /** Four KPI stat cards in a single row -- big numbers, one-line labels, no prose. */
-function drawKpiCards(doc: PDFKit.PDFDocument, run: AuditRunDetail, criticalFindings: number, contentWidth: number): void {
+function drawKpiCards(
+  doc: PDFKit.PDFDocument,
+  run: AuditRunDetail,
+  criticalFindings: number,
+  contentWidth: number,
+): void {
   const cards = [
-    { label: 'Documents Audited', value: run.documentCount, color: COLORS.text },
-    { label: 'Critical Findings', value: criticalFindings, color: criticalFindings > 0 ? COLORS.red : COLORS.text },
-    { label: 'Knowledge Gaps', value: run.gapCount, color: run.gapCount > 0 ? COLORS.amber : COLORS.text },
-    { label: 'Contradictions', value: run.contradictionCount, color: run.contradictionCount > 0 ? COLORS.red : COLORS.text },
-    { label: 'Outdated Documents', value: run.outdatedCount, color: run.outdatedCount > 0 ? COLORS.amber : COLORS.text },
+    {
+      label: 'Documents Audited',
+      value: run.documentCount,
+      color: COLORS.text,
+    },
+    {
+      label: 'Critical Findings',
+      value: criticalFindings,
+      color: criticalFindings > 0 ? COLORS.red : COLORS.text,
+    },
+    {
+      label: 'Knowledge Gaps',
+      value: run.gapCount,
+      color: run.gapCount > 0 ? COLORS.amber : COLORS.text,
+    },
+    {
+      label: 'Contradictions',
+      value: run.contradictionCount,
+      color: run.contradictionCount > 0 ? COLORS.red : COLORS.text,
+    },
+    {
+      label: 'Outdated Documents',
+      value: run.outdatedCount,
+      color: run.outdatedCount > 0 ? COLORS.amber : COLORS.text,
+    },
   ];
   const gap = 12;
   const cardWidth = (contentWidth - gap * (cards.length - 1)) / cards.length;
@@ -240,9 +414,20 @@ function drawKpiCards(doc: PDFKit.PDFDocument, run: AuditRunDetail, criticalFind
 
   cards.forEach((card, i) => {
     const x = MARGIN + i * (cardWidth + gap);
-    doc.roundedRect(x, rowY, cardWidth, cardHeight, 6).fillColor(COLORS.cardBg).fill();
-    doc.fillColor(card.color).font('Helvetica-Bold').fontSize(24).text(String(card.value), x + 12, rowY + 14, { width: cardWidth - 24 });
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(8.5).text(card.label, x + 12, rowY + 48, { width: cardWidth - 24 });
+    doc
+      .roundedRect(x, rowY, cardWidth, cardHeight, 6)
+      .fillColor(COLORS.cardBg)
+      .fill();
+    doc
+      .fillColor(card.color)
+      .font('Helvetica-Bold')
+      .fontSize(24)
+      .text(String(card.value), x + 12, rowY + 14, { width: cardWidth - 24 });
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(8.5)
+      .text(card.label, x + 12, rowY + 48, { width: cardWidth - 24 });
   });
 
   doc.y = rowY + cardHeight + 24;
@@ -254,15 +439,32 @@ function drawKpiCards(doc: PDFKit.PDFDocument, run: AuditRunDetail, criticalFind
  * row of big numbers linked by colored trend arrows -- turns a one-off audit snapshot into a
  * continuous-improvement view. Skipped entirely once there isn't at least 2 audits of history.
  */
-function drawTrend(doc: PDFKit.PDFDocument, trend: AuditTrendPoint[], contentWidth: number): void {
+function drawTrend(
+  doc: PDFKit.PDFDocument,
+  trend: AuditTrendPoint[],
+  contentWidth: number,
+): void {
   // Contradiction counts are always real numbers, but healthScore predates this feature on
   // older runs -- chart only the points that actually have a score rather than plotting a
   // missing value as a fake 0%, which would read as "this audit scored zero."
   const healthPoints = trend.filter((t) => t.healthScore !== null);
   if (trend.length < 2 && healthPoints.length < 2) return;
 
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(13).text('Trend Analysis', MARGIN, doc.y, { width: contentWidth });
-  doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9).text('How your knowledge base has changed across recent audits.', MARGIN, doc.y + 2, { width: contentWidth });
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(13)
+    .text('Trend Analysis', MARGIN, doc.y, { width: contentWidth });
+  doc
+    .fillColor(COLORS.muted)
+    .font('Helvetica')
+    .fontSize(9)
+    .text(
+      'How your knowledge base has changed across recent audits.',
+      MARGIN,
+      doc.y + 2,
+      { width: contentWidth },
+    );
   doc.y += 14;
   doc.x = MARGIN;
 
@@ -280,7 +482,12 @@ function drawTrend(doc: PDFKit.PDFDocument, trend: AuditTrendPoint[], contentWid
       return { x, y, t };
     });
 
-    doc.moveTo(MARGIN, chartTop + chartHeight).lineTo(MARGIN + contentWidth, chartTop + chartHeight).strokeColor(COLORS.border).lineWidth(1).stroke();
+    doc
+      .moveTo(MARGIN, chartTop + chartHeight)
+      .lineTo(MARGIN + contentWidth, chartTop + chartHeight)
+      .strokeColor(COLORS.border)
+      .lineWidth(1)
+      .stroke();
 
     doc.moveTo(points[0].x, points[0].y);
     for (const p of points.slice(1)) doc.lineTo(p.x, p.y);
@@ -288,8 +495,24 @@ function drawTrend(doc: PDFKit.PDFDocument, trend: AuditTrendPoint[], contentWid
 
     for (const p of points) {
       doc.circle(p.x, p.y, 3).fillColor(COLORS.accent).fill();
-      doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(8.5).text(`${p.t.healthScore}%`, p.x - 22, Math.max(MARGIN, p.y - 16), { width: 44, align: 'center' });
-      doc.fillColor(COLORS.faint).font('Helvetica').fontSize(7.5).text(formatShortDate(p.t.createdAt), p.x - 22, chartTop + chartHeight + 8, { width: 44, align: 'center' });
+      doc
+        .fillColor(COLORS.text)
+        .font('Helvetica-Bold')
+        .fontSize(8.5)
+        .text(`${p.t.healthScore}%`, p.x - 22, Math.max(MARGIN, p.y - 16), {
+          width: 44,
+          align: 'center',
+        });
+      doc
+        .fillColor(COLORS.faint)
+        .font('Helvetica')
+        .fontSize(7.5)
+        .text(
+          formatShortDate(p.t.createdAt),
+          p.x - 22,
+          chartTop + chartHeight + 8,
+          { width: 44, align: 'center' },
+        );
     }
 
     doc.y = chartTop + chartHeight + 30;
@@ -298,7 +521,13 @@ function drawTrend(doc: PDFKit.PDFDocument, trend: AuditTrendPoint[], contentWid
 
   if (trend.length < 2) return;
 
-  doc.fillColor(COLORS.muted).font('Helvetica-Bold').fontSize(9).text('CONTRADICTIONS OVER TIME', MARGIN, doc.y, { characterSpacing: 0.75 });
+  doc
+    .fillColor(COLORS.muted)
+    .font('Helvetica-Bold')
+    .fontSize(9)
+    .text('CONTRADICTIONS OVER TIME', MARGIN, doc.y, {
+      characterSpacing: 0.75,
+    });
   doc.y += 18;
   doc.x = MARGIN;
 
@@ -309,15 +538,29 @@ function drawTrend(doc: PDFKit.PDFDocument, trend: AuditTrendPoint[], contentWid
   const counts = trend.map((t) => t.contradictionCount);
   counts.forEach((count, i) => {
     const text = String(count);
-    doc.font('Helvetica-Bold').fontSize(20).fillColor(COLORS.text).text(text, cursorX, rowY, { continued: false, lineBreak: false });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(20)
+      .fillColor(COLORS.text)
+      .text(text, cursorX, rowY, { continued: false, lineBreak: false });
     cursorX += doc.widthOfString(text) + 10;
     if (i < counts.length - 1) {
       const next = counts[i + 1];
       const improving = next < count;
       const worsening = next > count;
       const direction = improving ? 'down' : worsening ? 'up' : 'flat';
-      const arrowColor = improving ? COLORS.green : worsening ? COLORS.red : COLORS.faint;
-      const arrowWidth = drawTrendArrow(doc, cursorX, arrowCenterY, direction, arrowColor);
+      const arrowColor = improving
+        ? COLORS.green
+        : worsening
+          ? COLORS.red
+          : COLORS.faint;
+      const arrowWidth = drawTrendArrow(
+        doc,
+        cursorX,
+        arrowCenterY,
+        direction,
+        arrowColor,
+      );
       cursorX += arrowWidth + 14;
     }
   });
@@ -327,9 +570,26 @@ function drawTrend(doc: PDFKit.PDFDocument, trend: AuditTrendPoint[], contentWid
 }
 
 /** Page 2: a plain, scannable Risk / Severity table -- the triage worklist. */
-function drawTopRisksTable(doc: PDFKit.PDFDocument, risks: TopRisk[], contentWidth: number): void {
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(18).text('Top Risks', MARGIN, MARGIN, { width: contentWidth });
-  doc.fillColor(COLORS.muted).font('Helvetica').fontSize(10).text('Highest-severity contradictions and knowledge gaps from this audit, ranked for triage.', MARGIN, doc.y + 4, { width: contentWidth });
+function drawTopRisksTable(
+  doc: PDFKit.PDFDocument,
+  risks: TopRisk[],
+  contentWidth: number,
+): void {
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(18)
+    .text('Top Risks', MARGIN, MARGIN, { width: contentWidth });
+  doc
+    .fillColor(COLORS.muted)
+    .font('Helvetica')
+    .fontSize(10)
+    .text(
+      'Highest-severity contradictions and knowledge gaps from this audit, ranked for triage.',
+      MARGIN,
+      doc.y + 4,
+      { width: contentWidth },
+    );
 
   const riskColWidth = contentWidth * 0.78;
   const severityColWidth = contentWidth - riskColWidth;
@@ -338,69 +598,160 @@ function drawTopRisksTable(doc: PDFKit.PDFDocument, risks: TopRisk[], contentWid
 
   doc.rect(MARGIN, y, contentWidth, rowHeight).fillColor(COLORS.text).fill();
   doc.fillColor(COLORS.white).font('Helvetica-Bold').fontSize(9);
-  doc.text('RISK', MARGIN + 12, y + 10, { width: riskColWidth - 12, characterSpacing: 0.5 });
-  doc.text('SEVERITY', MARGIN + riskColWidth, y + 10, { width: severityColWidth - 12, align: 'right', characterSpacing: 0.5 });
+  doc.text('RISK', MARGIN + 12, y + 10, {
+    width: riskColWidth - 12,
+    characterSpacing: 0.5,
+  });
+  doc.text('SEVERITY', MARGIN + riskColWidth, y + 10, {
+    width: severityColWidth - 12,
+    align: 'right',
+    characterSpacing: 0.5,
+  });
   y += rowHeight;
 
   doc.font('Helvetica').fontSize(10);
   risks.forEach((risk, i) => {
-    if (i % 2 === 1) doc.rect(MARGIN, y, contentWidth, rowHeight).fillColor(COLORS.cardBg).fill();
+    if (i % 2 === 1)
+      doc
+        .rect(MARGIN, y, contentWidth, rowHeight)
+        .fillColor(COLORS.cardBg)
+        .fill();
     doc.font('Helvetica').fontSize(10);
     const fitted = fitToWidth(doc, risk.label, riskColWidth - 24);
-    doc.fillColor(COLORS.text).text(fitted, MARGIN + 12, y + 9, { width: riskColWidth - 24, lineBreak: false });
-    doc.fillColor(severityColor(risk.severity)).font('Helvetica-Bold').fontSize(10).text(severityLabel(risk.severity), MARGIN + riskColWidth, y + 9, { width: severityColWidth - 12, align: 'right' });
+    doc.fillColor(COLORS.text).text(fitted, MARGIN + 12, y + 9, {
+      width: riskColWidth - 24,
+      lineBreak: false,
+    });
+    doc
+      .fillColor(severityColor(risk.severity))
+      .font('Helvetica-Bold')
+      .fontSize(10)
+      .text(severityLabel(risk.severity), MARGIN + riskColWidth, y + 9, {
+        width: severityColWidth - 12,
+        align: 'right',
+      });
     y += rowHeight;
   });
 
-  doc.moveTo(MARGIN, y).lineTo(MARGIN + contentWidth, y).strokeColor(COLORS.border).lineWidth(1).stroke();
+  doc
+    .moveTo(MARGIN, y)
+    .lineTo(MARGIN + contentWidth, y)
+    .strokeColor(COLORS.border)
+    .lineWidth(1)
+    .stroke();
   doc.y = y + 16;
   doc.x = MARGIN;
 }
 
 /** Page 3+: the full technical dump -- every contradiction and gap, in detail. */
-function drawDetailedFindings(doc: PDFKit.PDFDocument, run: AuditRunDetail, contentWidth: number): void {
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(18).text('Detailed Findings', MARGIN, MARGIN, { width: contentWidth });
+function drawDetailedFindings(
+  doc: PDFKit.PDFDocument,
+  run: AuditRunDetail,
+  contentWidth: number,
+): void {
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(18)
+    .text('Detailed Findings', MARGIN, MARGIN, { width: contentWidth });
   doc.y += 20;
   doc.x = MARGIN;
 
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(13).text(`Contradictions (${run.contradictions.length})`, MARGIN, doc.y, { width: contentWidth });
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(13)
+    .text(`Contradictions (${run.contradictions.length})`, MARGIN, doc.y, {
+      width: contentWidth,
+    });
   doc.y += 18;
   doc.x = MARGIN;
 
   if (run.contradictions.length === 0) {
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(10).text('None found in this audit.', MARGIN, doc.y, { width: contentWidth });
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(10)
+      .text('None found in this audit.', MARGIN, doc.y, {
+        width: contentWidth,
+      });
     doc.y += 16;
   }
   for (const c of run.contradictions) {
     const sev = c.severity ?? c.suggestedSeverity;
     doc.x = MARGIN;
-    doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(11).text(c.issueTitle ?? c.concept?.name ?? 'Unknown concept', MARGIN, doc.y, { continued: true, width: contentWidth });
-    doc.fillColor(severityColor(sev)).font('Helvetica-Bold').fontSize(9).text(`   ${severityLabel(sev)}`, { continued: false });
+    doc
+      .fillColor(COLORS.text)
+      .font('Helvetica-Bold')
+      .fontSize(11)
+      .text(
+        c.issueTitle ?? c.concept?.name ?? 'Unknown concept',
+        MARGIN,
+        doc.y,
+        { continued: true, width: contentWidth },
+      );
+    doc
+      .fillColor(severityColor(sev))
+      .font('Helvetica-Bold')
+      .fontSize(9)
+      .text(`   ${severityLabel(sev)}`, { continued: false });
     doc.x = MARGIN;
     doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9);
-    doc.text(`Document A (${c.claimA?.documentTitle ?? 'unknown'}): ${c.claimA?.text ?? '(claim unavailable)'}`, MARGIN, doc.y + 3, { width: contentWidth });
+    doc.text(
+      `Document A (${c.claimA?.documentTitle ?? 'unknown'}): ${c.claimA?.text ?? '(claim unavailable)'}`,
+      MARGIN,
+      doc.y + 3,
+      { width: contentWidth },
+    );
     doc.x = MARGIN;
-    doc.text(`Document B (${c.claimB?.documentTitle ?? 'unknown'}): ${c.claimB?.text ?? '(claim unavailable)'}`, MARGIN, doc.y + 2, { width: contentWidth });
+    doc.text(
+      `Document B (${c.claimB?.documentTitle ?? 'unknown'}): ${c.claimB?.text ?? '(claim unavailable)'}`,
+      MARGIN,
+      doc.y + 2,
+      { width: contentWidth },
+    );
     if (c.explanation) {
       doc.x = MARGIN;
-      doc.fillColor(COLORS.text).text(`Explanation: ${c.explanation}`, MARGIN, doc.y + 2, { width: contentWidth });
+      doc
+        .fillColor(COLORS.text)
+        .text(`Explanation: ${c.explanation}`, MARGIN, doc.y + 2, {
+          width: contentWidth,
+        });
     }
     if (c.businessImpact) {
       doc.x = MARGIN;
-      doc.fillColor(COLORS.text).text(`Business impact: ${c.businessImpact}`, MARGIN, doc.y + 2, { width: contentWidth });
+      doc
+        .fillColor(COLORS.text)
+        .text(`Business impact: ${c.businessImpact}`, MARGIN, doc.y + 2, {
+          width: contentWidth,
+        });
     }
-    const owner = ownerLabel(c.assignedUser?.email ?? null, c.assignedOwner, c.suggestedOwner);
+    const owner = ownerLabel(
+      c.assignedUser?.email ?? null,
+      c.assignedOwner,
+      c.suggestedOwner,
+    );
     if (owner) {
       doc.x = MARGIN;
-      doc.fillColor(COLORS.text).text(`Owner: ${owner}`, MARGIN, doc.y + 2, { width: contentWidth });
+      doc
+        .fillColor(COLORS.text)
+        .text(`Owner: ${owner}`, MARGIN, doc.y + 2, { width: contentWidth });
     }
     if (c.recommendedAction.length > 0) {
       doc.x = MARGIN;
-      doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(9).text('Recommendation:', MARGIN, doc.y + 2, { width: contentWidth });
+      doc
+        .fillColor(COLORS.text)
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text('Recommendation:', MARGIN, doc.y + 2, { width: contentWidth });
       doc.font('Helvetica').fontSize(9);
       c.recommendedAction.forEach((step, i) => {
         doc.x = MARGIN;
-        doc.fillColor(COLORS.text).text(`${i + 1}. ${step}`, MARGIN + 8, doc.y + 2, { width: contentWidth - 8 });
+        doc
+          .fillColor(COLORS.text)
+          .text(`${i + 1}. ${step}`, MARGIN + 8, doc.y + 2, {
+            width: contentWidth - 8,
+          });
       });
     }
     doc.y += 12;
@@ -408,50 +759,113 @@ function drawDetailedFindings(doc: PDFKit.PDFDocument, run: AuditRunDetail, cont
 
   doc.y += 12;
   doc.x = MARGIN;
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(13).text(`Knowledge Gaps (${run.gaps.length})`, MARGIN, doc.y, { width: contentWidth });
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(13)
+    .text(`Knowledge Gaps (${run.gaps.length})`, MARGIN, doc.y, {
+      width: contentWidth,
+    });
   doc.y += 18;
   doc.x = MARGIN;
 
   if (run.gaps.length === 0) {
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(10).text('None found in this audit.', MARGIN, doc.y, { width: contentWidth });
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(10)
+      .text('None found in this audit.', MARGIN, doc.y, {
+        width: contentWidth,
+      });
     doc.y += 16;
   }
   for (const g of run.gaps) {
     doc.x = MARGIN;
-    doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(11).text(`Finding: ${g.findingTitle}`, MARGIN, doc.y, { continued: true, width: contentWidth });
-    doc.fillColor(severityColor(g.severity)).font('Helvetica-Bold').fontSize(9).text(`   ${severityLabel(g.severity)}`, { continued: false });
+    doc
+      .fillColor(COLORS.text)
+      .font('Helvetica-Bold')
+      .fontSize(11)
+      .text(`Finding: ${g.findingTitle}`, MARGIN, doc.y, {
+        continued: true,
+        width: contentWidth,
+      });
+    doc
+      .fillColor(severityColor(g.severity))
+      .font('Helvetica-Bold')
+      .fontSize(9)
+      .text(`   ${severityLabel(g.severity)}`, { continued: false });
     doc.x = MARGIN;
-    const askedLine = g.occurrenceCount > 1 ? `Asked ${g.occurrenceCount} times, e.g. "${g.question}"` : `Asked: "${g.question}"`;
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9).text(askedLine, MARGIN, doc.y + 3, { width: contentWidth });
+    const askedLine =
+      g.occurrenceCount > 1
+        ? `Asked ${g.occurrenceCount} times, e.g. "${g.question}"`
+        : `Asked: "${g.question}"`;
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(9)
+      .text(askedLine, MARGIN, doc.y + 3, { width: contentWidth });
     doc.x = MARGIN;
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9).text(g.gaps || '(no gap detail recorded)', MARGIN, doc.y + 2, { width: contentWidth });
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(9)
+      .text(g.gaps || '(no gap detail recorded)', MARGIN, doc.y + 2, {
+        width: contentWidth,
+      });
     if (g.assignedOwner) {
       doc.x = MARGIN;
-      doc.fillColor(COLORS.text).text(`Owner: ${g.assignedOwner}`, MARGIN, doc.y + 2, { width: contentWidth });
+      doc
+        .fillColor(COLORS.text)
+        .text(`Owner: ${g.assignedOwner}`, MARGIN, doc.y + 2, {
+          width: contentWidth,
+        });
     }
     doc.y += 12;
   }
 
   doc.y += 12;
   doc.x = MARGIN;
-  doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(13).text(`Outdated Documents (${run.outdatedDocuments.length})`, MARGIN, doc.y, { width: contentWidth });
+  doc
+    .fillColor(COLORS.text)
+    .font('Helvetica-Bold')
+    .fontSize(13)
+    .text(
+      `Outdated Documents (${run.outdatedDocuments.length})`,
+      MARGIN,
+      doc.y,
+      { width: contentWidth },
+    );
   doc.y += 18;
   doc.x = MARGIN;
 
   if (run.outdatedDocuments.length === 0) {
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(10).text('None found in this audit.', MARGIN, doc.y, { width: contentWidth });
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(10)
+      .text('None found in this audit.', MARGIN, doc.y, {
+        width: contentWidth,
+      });
     doc.y += 16;
   }
   for (const d of run.outdatedDocuments) {
     doc.x = MARGIN;
-    doc.fillColor(COLORS.text).font('Helvetica-Bold').fontSize(11).text(d.title, MARGIN, doc.y, { width: contentWidth });
+    doc
+      .fillColor(COLORS.text)
+      .font('Helvetica-Bold')
+      .fontSize(11)
+      .text(d.title, MARGIN, doc.y, { width: contentWidth });
     doc.x = MARGIN;
-    doc.fillColor(COLORS.muted).font('Helvetica').fontSize(9).text(
-      `Effective ${d.effectiveDate} -- ${d.daysSinceEffective} days ago, past the review window. Confirm this policy is still current.`,
-      MARGIN,
-      doc.y + 3,
-      { width: contentWidth },
-    );
+    doc
+      .fillColor(COLORS.muted)
+      .font('Helvetica')
+      .fontSize(9)
+      .text(
+        `Effective ${d.effectiveDate} -- ${d.daysSinceEffective} days ago, past the review window. Confirm this policy is still current.`,
+        MARGIN,
+        doc.y + 3,
+        { width: contentWidth },
+      );
     doc.y += 12;
   }
 }
@@ -473,7 +887,8 @@ export function buildAuditRunPdf(
     const contentWidth = doc.page.width - MARGIN * 2;
 
     drawBrandHeader(doc, run, organizationName, contentWidth);
-    if (format === 'compliance') drawComplianceMeta(doc, run, organizationName, contentWidth);
+    if (format === 'compliance')
+      drawComplianceMeta(doc, run, organizationName, contentWidth);
     drawHeroScore(doc, run, contentWidth);
     drawHealthScoreBreakdown(doc, run.healthScoreBreakdown, contentWidth);
     drawKpiCards(doc, run, countCriticalFindings(run), contentWidth);

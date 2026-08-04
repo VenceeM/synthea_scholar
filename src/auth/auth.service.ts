@@ -81,7 +81,10 @@ export class AuthService {
     return createHash('sha256').update(token).digest('hex');
   }
 
-  async validateUser(email: string, password: string): Promise<SanitizedUser | null> {
+  async validateUser(
+    email: string,
+    password: string,
+  ): Promise<SanitizedUser | null> {
     const user = await this.prisma.user.findUnique({ where: { email } });
     if (!user) return null;
     const valid = await bcrypt.compare(password, user.passwordHash);
@@ -103,15 +106,26 @@ export class AuthService {
 
   private signAccessToken(user: SanitizedUser): string {
     return this.jwt.sign(
-      { sub: user.id, email: user.email, role: user.role, organizationId: user.organizationId },
-      { secret: this.config.get<string>('JWT_ACCESS_SECRET'), expiresIn: ACCESS_TOKEN_TTL },
+      {
+        sub: user.id,
+        email: user.email,
+        role: user.role,
+        organizationId: user.organizationId,
+      },
+      {
+        secret: this.config.get<string>('JWT_ACCESS_SECRET'),
+        expiresIn: ACCESS_TOKEN_TTL,
+      },
     );
   }
 
   private async issueRefreshToken(userId: string): Promise<string> {
     const refreshToken = this.jwt.sign(
       { sub: userId, jti: randomUUID() },
-      { secret: this.config.get<string>('JWT_REFRESH_SECRET'), expiresIn: REFRESH_TOKEN_TTL_SECONDS },
+      {
+        secret: this.config.get<string>('JWT_REFRESH_SECRET'),
+        expiresIn: REFRESH_TOKEN_TTL_SECONDS,
+      },
     );
     await this.prisma.refreshToken.create({
       data: {
@@ -134,22 +148,37 @@ export class AuthService {
   async refresh(refreshToken: string): Promise<TokenPair> {
     let payload: { sub: string };
     try {
-      payload = this.jwt.verify(refreshToken, { secret: this.config.get<string>('JWT_REFRESH_SECRET') });
+      payload = this.jwt.verify(refreshToken, {
+        secret: this.config.get<string>('JWT_REFRESH_SECRET'),
+      });
     } catch {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
     const tokenHash = this.hashToken(refreshToken);
-    const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
-    if (!stored || stored.revokedAt || stored.expiresAt < new Date() || stored.userId !== payload.sub) {
+    const stored = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash },
+    });
+    if (
+      !stored ||
+      stored.revokedAt ||
+      stored.expiresAt < new Date() ||
+      stored.userId !== payload.sub
+    ) {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
-    if (!user) throw new UnauthorizedException('Invalid or expired refresh token');
+    const user = await this.prisma.user.findUnique({
+      where: { id: payload.sub },
+    });
+    if (!user)
+      throw new UnauthorizedException('Invalid or expired refresh token');
 
     // rotate: revoke the used token, issue a new pair
-    await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
+    await this.prisma.refreshToken.update({
+      where: { id: stored.id },
+      data: { revokedAt: new Date() },
+    });
     return this.login({
       id: user.id,
       email: user.email,
@@ -164,13 +193,18 @@ export class AuthService {
 
   async logout(userId: string, refreshToken: string): Promise<void> {
     const tokenHash = this.hashToken(refreshToken);
-    const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
+    const stored = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash },
+    });
     if (!stored || stored.userId !== userId) {
       // don't leak whether the token exists; logout is idempotent from the caller's perspective
       return;
     }
     if (!stored.revokedAt) {
-      await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
+      await this.prisma.refreshToken.update({
+        where: { id: stored.id },
+        data: { revokedAt: new Date() },
+      });
     }
   }
 
@@ -194,7 +228,11 @@ export class AuthService {
     organizationId: string,
     updates: { department?: string; team?: string },
   ): Promise<SanitizedUser> {
-    await this.assertValidDepartmentTeam(organizationId, updates.department, updates.team);
+    await this.assertValidDepartmentTeam(
+      organizationId,
+      updates.department,
+      updates.team,
+    );
     const user = await this.prisma.user.update({
       where: { id: userId },
       data: { department: updates.department, team: updates.team },
@@ -236,10 +274,17 @@ export class AuthService {
     organizationId: string,
     profile?: { department?: string; team?: string },
   ): Promise<CreatedMember> {
-    await this.assertValidDepartmentTeam(organizationId, profile?.department, profile?.team);
+    await this.assertValidDepartmentTeam(
+      organizationId,
+      profile?.department,
+      profile?.team,
+    );
     const temporaryPassword = this.generateTemporaryPassword();
     try {
-      const passwordHash = await bcrypt.hash(temporaryPassword, PASSWORD_HASH_ROUNDS);
+      const passwordHash = await bcrypt.hash(
+        temporaryPassword,
+        PASSWORD_HASH_ROUNDS,
+      );
       const user = await this.prisma.user.create({
         data: {
           email,
@@ -250,7 +295,9 @@ export class AuthService {
           team: profile?.team,
         },
       });
-      const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
+      const org = await this.prisma.organization.findUniqueOrThrow({
+        where: { id: organizationId },
+      });
       const emailSent = await this.mail.sendMemberInviteEmail({
         to: user.email,
         organizationName: org.name,
@@ -269,7 +316,10 @@ export class AuthService {
         emailSent,
       };
     } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
         throw new ConflictException('A user with this email already exists');
       }
       throw err;
@@ -280,16 +330,24 @@ export class AuthService {
     return randomBytes(18).toString('base64url');
   }
 
-  async changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void> {
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<void> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new UnauthorizedException();
 
     const valid = await bcrypt.compare(currentPassword, user.passwordHash);
-    if (!valid) throw new UnauthorizedException('Current password is incorrect');
+    if (!valid)
+      throw new UnauthorizedException('Current password is incorrect');
 
     const passwordHash = await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS);
     await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash },
+      }),
       this.prisma.refreshToken.updateMany({
         where: { userId, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -318,8 +376,11 @@ export class AuthService {
   }
 
   async deleteMember(id: string, organizationId: string): Promise<void> {
-    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
-    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+    const user = await this.prisma.user.findUnique({
+      where: { id, organizationId },
+    });
+    if (!user || user.role !== MEMBER_ROLE)
+      throw new NotFoundException('Member not found');
 
     // ApiKey.createdByUserId -> User has ON DELETE SET NULL, so org-owned keys the
     // member created survive deletion (they belong to the org, not the member).
@@ -330,13 +391,22 @@ export class AuthService {
   // Revokes the promoted user's existing refresh tokens so the role change takes effect on
   // their next login rather than silently after their current access token expires (same
   // "sensitive account change revokes sessions" convention as changePassword).
-  async promoteMember(id: string, organizationId: string): Promise<MemberSummary> {
-    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
-    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+  async promoteMember(
+    id: string,
+    organizationId: string,
+  ): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({
+      where: { id, organizationId },
+    });
+    if (!user || user.role !== MEMBER_ROLE)
+      throw new NotFoundException('Member not found');
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.user.update({ where: { id }, data: { role: 'owner' } }),
-      this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
     ]);
 
     return {
@@ -361,26 +431,44 @@ export class AuthService {
   // by someone else within the last 15 minutes; there's no public /auth/register, so a
   // zero-owner org would have no one left who can manage members/API keys/audits). Same
   // refresh-token revocation convention as promoteMember/changePassword.
-  async demoteMember(id: string, organizationId: string, currentUserId: string): Promise<MemberSummary> {
+  async demoteMember(
+    id: string,
+    organizationId: string,
+    currentUserId: string,
+  ): Promise<MemberSummary> {
     if (id === currentUserId) {
-      throw new ForbiddenException('You cannot remove your own owner permissions');
+      throw new ForbiddenException(
+        'You cannot remove your own owner permissions',
+      );
     }
 
-    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
-    if (!user || user.role !== 'owner') throw new NotFoundException('Owner not found');
+    const user = await this.prisma.user.findUnique({
+      where: { id, organizationId },
+    });
+    if (!user || user.role !== 'owner')
+      throw new NotFoundException('Owner not found');
 
     if (user.isPrimaryOwner) {
-      throw new ForbiddenException("The organization's original owner cannot be removed");
+      throw new ForbiddenException(
+        "The organization's original owner cannot be removed",
+      );
     }
 
-    const ownerCount = await this.prisma.user.count({ where: { organizationId, role: 'owner' } });
+    const ownerCount = await this.prisma.user.count({
+      where: { organizationId, role: 'owner' },
+    });
     if (ownerCount <= 1) {
-      throw new ConflictException('Cannot demote the only owner in the organization');
+      throw new ConflictException(
+        'Cannot demote the only owner in the organization',
+      );
     }
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.user.update({ where: { id }, data: { role: MEMBER_ROLE } }),
-      this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
     ]);
 
     return {
@@ -400,13 +488,25 @@ export class AuthService {
   // as delete/promote -- deactivating an owner isn't supported here (demote them first).
   // Revokes existing refresh tokens so it takes effect before their next request that needs
   // one, same convention as promote/demote/changePassword.
-  async deactivateMember(id: string, organizationId: string): Promise<MemberSummary> {
-    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
-    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+  async deactivateMember(
+    id: string,
+    organizationId: string,
+  ): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({
+      where: { id, organizationId },
+    });
+    if (!user || user.role !== MEMBER_ROLE)
+      throw new NotFoundException('Member not found');
 
     const [updated] = await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id }, data: { disabledAt: new Date() } }),
-      this.prisma.refreshToken.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } }),
+      this.prisma.user.update({
+        where: { id },
+        data: { disabledAt: new Date() },
+      }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId: id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
     ]);
 
     return {
@@ -421,11 +521,20 @@ export class AuthService {
     };
   }
 
-  async reactivateMember(id: string, organizationId: string): Promise<MemberSummary> {
-    const user = await this.prisma.user.findUnique({ where: { id, organizationId } });
-    if (!user || user.role !== MEMBER_ROLE) throw new NotFoundException('Member not found');
+  async reactivateMember(
+    id: string,
+    organizationId: string,
+  ): Promise<MemberSummary> {
+    const user = await this.prisma.user.findUnique({
+      where: { id, organizationId },
+    });
+    if (!user || user.role !== MEMBER_ROLE)
+      throw new NotFoundException('Member not found');
 
-    const updated = await this.prisma.user.update({ where: { id }, data: { disabledAt: null } });
+    const updated = await this.prisma.user.update({
+      where: { id },
+      data: { disabledAt: null },
+    });
 
     return {
       id: updated.id,
@@ -442,8 +551,12 @@ export class AuthService {
   // Curated Department/Team dropdown lists -- see Organization.departments/teams. Readable by
   // any authenticated org member (everyone needs it to populate their own profile dropdown),
   // writable only by the org's primary owner.
-  async getDepartmentsTeams(organizationId: string): Promise<{ departments: string[]; teams: string[] }> {
-    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
+  async getDepartmentsTeams(
+    organizationId: string,
+  ): Promise<{ departments: string[]; teams: string[] }> {
+    const org = await this.prisma.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+    });
     return { departments: org.departments, teams: org.teams };
   }
 
@@ -452,15 +565,21 @@ export class AuthService {
     currentUserId: string,
     updates: { departments?: string[]; teams?: string[] },
   ): Promise<{ departments: string[]; teams: string[] }> {
-    const caller = await this.prisma.user.findUnique({ where: { id: currentUserId, organizationId } });
+    const caller = await this.prisma.user.findUnique({
+      where: { id: currentUserId, organizationId },
+    });
     if (!caller?.isPrimaryOwner) {
-      throw new ForbiddenException("Only the organization's primary owner can manage the department/team list");
+      throw new ForbiddenException(
+        "Only the organization's primary owner can manage the department/team list",
+      );
     }
 
     const org = await this.prisma.organization.update({
       where: { id: organizationId },
       data: {
-        ...(updates.departments && { departments: this.sanitizeList(updates.departments) }),
+        ...(updates.departments && {
+          departments: this.sanitizeList(updates.departments),
+        }),
         ...(updates.teams && { teams: this.sanitizeList(updates.teams) }),
       },
     });
@@ -473,11 +592,23 @@ export class AuthService {
 
   // Enforced here too, not just in the frontend dropdown -- a value not in the org's curated
   // list is rejected outright. Empty string still clears the field, same as before.
-  private async assertValidDepartmentTeam(organizationId: string, department?: string, team?: string): Promise<void> {
+  private async assertValidDepartmentTeam(
+    organizationId: string,
+    department?: string,
+    team?: string,
+  ): Promise<void> {
     if (department === undefined && team === undefined) return;
-    const org = await this.prisma.organization.findUniqueOrThrow({ where: { id: organizationId } });
-    if (department !== undefined && department !== '' && !org.departments.includes(department)) {
-      throw new BadRequestException(`"${department}" is not a configured department`);
+    const org = await this.prisma.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+    });
+    if (
+      department !== undefined &&
+      department !== '' &&
+      !org.departments.includes(department)
+    ) {
+      throw new BadRequestException(
+        `"${department}" is not a configured department`,
+      );
     }
     if (team !== undefined && team !== '' && !org.teams.includes(team)) {
       throw new BadRequestException(`"${team}" is not a configured team`);
@@ -486,7 +617,12 @@ export class AuthService {
 
   // Org-owned (Phase 9): an external client integrating its own frontend authenticates as
   // "the org's backend," not as a specific human -- createdByUserId is audit-trail only.
-  async createApiKey(organizationId: string, createdByUserId: string, name: string, scopes: string[]): Promise<CreatedApiKey> {
+  async createApiKey(
+    organizationId: string,
+    createdByUserId: string,
+    name: string,
+    scopes: string[],
+  ): Promise<CreatedApiKey> {
     const rawKey = randomBytes(32).toString('base64url');
     const keyHash = this.hashToken(rawKey);
     const apiKey = await this.tenantPrisma.apiKey.create({
@@ -505,14 +641,26 @@ export class AuthService {
   async listApiKeys(organizationId: string): Promise<ApiKeySummary[]> {
     return this.tenantPrisma.apiKey.findMany({
       where: { organizationId, revokedAt: null },
-      select: { id: true, name: true, scopes: true, lastUsedAt: true, createdAt: true },
+      select: {
+        id: true,
+        name: true,
+        scopes: true,
+        lastUsedAt: true,
+        createdAt: true,
+      },
       orderBy: { createdAt: 'desc' },
     });
   }
 
   async revokeApiKey(id: string, organizationId: string): Promise<void> {
-    const apiKey = await this.tenantPrisma.apiKey.findUnique({ where: orgScopedId(id, organizationId) });
-    if (!apiKey || apiKey.revokedAt) throw new NotFoundException('API key not found');
-    await this.tenantPrisma.apiKey.update({ where: { id, organizationId }, data: { revokedAt: new Date() } });
+    const apiKey = await this.tenantPrisma.apiKey.findUnique({
+      where: orgScopedId(id, organizationId),
+    });
+    if (!apiKey || apiKey.revokedAt)
+      throw new NotFoundException('API key not found');
+    await this.tenantPrisma.apiKey.update({
+      where: { id, organizationId },
+      data: { revokedAt: new Date() },
+    });
   }
 }

@@ -24,15 +24,23 @@ export class VoyageEmbeddingProvider implements EmbeddingProvider {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ input: texts, model: EMBEDDING_MODEL, input_type: 'document' }),
+      body: JSON.stringify({
+        input: texts,
+        model: EMBEDDING_MODEL,
+        input_type: 'document',
+      }),
     });
 
     if (!response.ok) {
       const errorBody = await response.text().catch(() => '');
-      throw new Error(`Voyage embeddings request failed (HTTP ${response.status}): ${errorBody.slice(0, 500)}`);
+      throw new Error(
+        `Voyage embeddings request failed (HTTP ${response.status}): ${errorBody.slice(0, 500)}`,
+      );
     }
 
     const body = (await response.json()) as VoyageEmbeddingResponse;
-    return body.data.sort((a, b) => a.index - b.index).map((item) => item.embedding);
+    return body.data
+      .sort((a, b) => a.index - b.index)
+      .map((item) => item.embedding);
   }
 }

@@ -1,5 +1,9 @@
 import 'dotenv/config';
-import { ConflictException, INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  ConflictException,
+  INestApplication,
+  ValidationPipe,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { createHash, randomBytes } from 'crypto';
@@ -12,7 +16,8 @@ describe('Auth (e2e)', () => {
   let prisma: PrismaService;
   let authService: AuthService;
 
-  const ownerEmail = process.env.SEED_ORG1_OWNER_EMAIL ?? 'owner@aurora.synthea.local';
+  const ownerEmail =
+    process.env.SEED_ORG1_OWNER_EMAIL ?? 'owner@aurora.synthea.local';
   const ownerPassword = process.env.SEED_ORG1_OWNER_PASSWORD ?? 'changeme123';
 
   beforeAll(async () => {
@@ -21,7 +26,13 @@ describe('Auth (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
     await app.init();
 
     prisma = moduleFixture.get(PrismaService);
@@ -30,7 +41,9 @@ describe('Auth (e2e)', () => {
 
   afterAll(async () => {
     // clean up any refresh tokens this test run created for the seeded owner
-    const owner = await prisma.user.findUnique({ where: { email: ownerEmail } });
+    const owner = await prisma.user.findUnique({
+      where: { email: ownerEmail },
+    });
     if (owner) {
       await prisma.refreshToken.deleteMany({ where: { userId: owner.id } });
     }
@@ -72,7 +85,9 @@ describe('Auth (e2e)', () => {
 
     const { accessToken, refreshToken } = login.body;
 
-    const me = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${accessToken}`);
+    const me = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${accessToken}`);
     expect(me.status).toBe(200);
     expect(me.body.email).toBe(ownerEmail);
 
@@ -81,12 +96,16 @@ describe('Auth (e2e)', () => {
       .set('Authorization', 'Bearer not-a-real-token');
     expect(badToken.status).toBe(401);
 
-    const refreshed = await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken });
+    const refreshed = await request(app.getHttpServer())
+      .post('/auth/refresh')
+      .send({ refreshToken });
     expect(refreshed.status).toBe(200);
     expect(refreshed.body.refreshToken).not.toBe(refreshToken);
 
     // the rotated-out refresh token must no longer work
-    const reuseOld = await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken });
+    const reuseOld = await request(app.getHttpServer())
+      .post('/auth/refresh')
+      .send({ refreshToken });
     expect(reuseOld.status).toBe(401);
 
     const newAccessToken = refreshed.body.accessToken;
@@ -105,27 +124,45 @@ describe('Auth (e2e)', () => {
   });
 
   it('POST /auth/logout without auth is rejected', async () => {
-    const res = await request(app.getHttpServer()).post('/auth/logout').send({ refreshToken: 'anything' });
+    const res = await request(app.getHttpServer())
+      .post('/auth/logout')
+      .send({ refreshToken: 'anything' });
     expect(res.status).toBe(401);
   });
 
   it('GET /auth/me accepts a valid API key via X-API-Key and Bearer, rejects a revoked one', async () => {
-    const owner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
+    const owner = await prisma.user.findUniqueOrThrow({
+      where: { email: ownerEmail },
+    });
     const rawKey = 'sk_e2e_' + randomBytes(24).toString('hex');
     const keyHash = createHash('sha256').update(rawKey).digest('hex');
     const apiKey = await prisma.apiKey.create({
-      data: { organizationId: owner.organizationId, createdByUserId: owner.id, name: 'e2e-test-key', keyHash },
+      data: {
+        organizationId: owner.organizationId,
+        createdByUserId: owner.id,
+        name: 'e2e-test-key',
+        keyHash,
+      },
     });
 
-    const viaHeader = await request(app.getHttpServer()).get('/auth/me').set('X-API-Key', rawKey);
+    const viaHeader = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('X-API-Key', rawKey);
     expect(viaHeader.status).toBe(200);
 
-    const viaBearer = await request(app.getHttpServer()).get('/auth/me').set('Authorization', `Bearer ${rawKey}`);
+    const viaBearer = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${rawKey}`);
     expect(viaBearer.status).toBe(200);
 
-    await prisma.apiKey.update({ where: { id: apiKey.id }, data: { revokedAt: new Date() } });
+    await prisma.apiKey.update({
+      where: { id: apiKey.id },
+      data: { revokedAt: new Date() },
+    });
 
-    const revoked = await request(app.getHttpServer()).get('/auth/me').set('X-API-Key', rawKey);
+    const revoked = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('X-API-Key', rawKey);
     expect(revoked.status).toBe(401);
 
     await prisma.apiKey.delete({ where: { id: apiKey.id } });
@@ -169,7 +206,10 @@ describe('Auth (e2e)', () => {
 
       // deleteMember only allows role 'member' -- ensure the test account is demoted before cleanup
       // in case an earlier assertion in this block failed mid-way and left it promoted.
-      await prisma.user.update({ where: { id: memberId }, data: { role: 'member' } });
+      await prisma.user.update({
+        where: { id: memberId },
+        data: { role: 'member' },
+      });
       await request(app.getHttpServer())
         .delete(`/auth/members/${memberId}`)
         .set('Authorization', `Bearer ${ownerAccessToken}`);
@@ -229,18 +269,24 @@ describe('Auth (e2e)', () => {
     });
 
     it('an owner cannot demote themselves', async () => {
-      const owner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
+      const owner = await prisma.user.findUniqueOrThrow({
+        where: { email: ownerEmail },
+      });
       const res = await request(app.getHttpServer())
         .patch(`/auth/members/${owner.id}/demote`)
         .set('Authorization', `Bearer ${ownerAccessToken}`);
       expect(res.status).toBe(403);
 
-      const stillOwner = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
+      const stillOwner = await prisma.user.findUniqueOrThrow({
+        where: { id: owner.id },
+      });
       expect(stillOwner.role).toBe('owner');
     });
 
     it('the last-owner guard still blocks demoting the sole remaining owner', async () => {
-      const owner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
+      const owner = await prisma.user.findUniqueOrThrow({
+        where: { email: ownerEmail },
+      });
 
       // isPrimaryOwner demotion is now blocked unconditionally (see the primary-owner test
       // below), so this backstop can no longer be exercised against the seed owner -- it
@@ -250,14 +296,24 @@ describe('Auth (e2e)', () => {
       // the test member is the only, non-primary owner left.
       const otherOwnerIds = (
         await prisma.user.findMany({
-          where: { organizationId: owner.organizationId, role: 'owner', id: { not: memberId } },
+          where: {
+            organizationId: owner.organizationId,
+            role: 'owner',
+            id: { not: memberId },
+          },
           select: { id: true },
         })
       ).map((u) => u.id);
 
-      await prisma.user.update({ where: { id: memberId }, data: { role: 'owner' } });
+      await prisma.user.update({
+        where: { id: memberId },
+        data: { role: 'owner' },
+      });
       if (otherOwnerIds.length > 0) {
-        await prisma.user.updateMany({ where: { id: { in: otherOwnerIds } }, data: { role: 'member' } });
+        await prisma.user.updateMany({
+          where: { id: { in: otherOwnerIds } },
+          data: { role: 'member' },
+        });
       }
 
       try {
@@ -268,16 +324,24 @@ describe('Auth (e2e)', () => {
         // from before their own role was changed within the last 15 minutes. owner.id is
         // just an arbitrary distinct id here -- its own current role doesn't matter since
         // this bypasses the RolesGuard that would normally check it.
-        await expect(authService.demoteMember(memberId, owner.organizationId, owner.id)).rejects.toBeInstanceOf(
-          ConflictException,
-        );
+        await expect(
+          authService.demoteMember(memberId, owner.organizationId, owner.id),
+        ).rejects.toBeInstanceOf(ConflictException);
 
-        const stillOwner = await prisma.user.findUniqueOrThrow({ where: { id: memberId } });
+        const stillOwner = await prisma.user.findUniqueOrThrow({
+          where: { id: memberId },
+        });
         expect(stillOwner.role).toBe('owner');
       } finally {
-        await prisma.user.update({ where: { id: memberId }, data: { role: 'member' } });
+        await prisma.user.update({
+          where: { id: memberId },
+          data: { role: 'member' },
+        });
         if (otherOwnerIds.length > 0) {
-          await prisma.user.updateMany({ where: { id: { in: otherOwnerIds } }, data: { role: 'owner' } });
+          await prisma.user.updateMany({
+            where: { id: { in: otherOwnerIds } },
+            data: { role: 'owner' },
+          });
         }
       }
     });
@@ -288,7 +352,9 @@ describe('Auth (e2e)', () => {
         .set('Authorization', `Bearer ${ownerAccessToken}`);
       expect(promoted.status).toBe(200);
 
-      const promotedOwner = await prisma.user.findUniqueOrThrow({ where: { id: memberId } });
+      const promotedOwner = await prisma.user.findUniqueOrThrow({
+        where: { id: memberId },
+      });
       // authService.login() bypasses the throttled HTTP /auth/login route -- see the
       // deactivate/reactivate block below for why.
       const promotedOwnerTokens = await authService.login({
@@ -301,13 +367,17 @@ describe('Auth (e2e)', () => {
         isPrimaryOwner: promotedOwner.isPrimaryOwner,
       });
 
-      const primaryOwner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
+      const primaryOwner = await prisma.user.findUniqueOrThrow({
+        where: { email: ownerEmail },
+      });
       const res = await request(app.getHttpServer())
         .patch(`/auth/members/${primaryOwner.id}/demote`)
         .set('Authorization', `Bearer ${promotedOwnerTokens.accessToken}`);
       expect(res.status).toBe(403);
 
-      const stillOwner = await prisma.user.findUniqueOrThrow({ where: { id: primaryOwner.id } });
+      const stillOwner = await prisma.user.findUniqueOrThrow({
+        where: { id: primaryOwner.id },
+      });
       expect(stillOwner.role).toBe('owner');
     });
   });
@@ -328,7 +398,9 @@ describe('Auth (e2e)', () => {
     let memberPassword: string;
 
     beforeAll(async () => {
-      const owner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
+      const owner = await prisma.user.findUniqueOrThrow({
+        where: { email: ownerEmail },
+      });
       const ownerTokens = await authService.login({
         id: owner.id,
         email: owner.email,
@@ -358,7 +430,9 @@ describe('Auth (e2e)', () => {
     });
 
     it('a non-owner cannot deactivate or reactivate', async () => {
-      const member = await prisma.user.findUniqueOrThrow({ where: { id: memberId } });
+      const member = await prisma.user.findUniqueOrThrow({
+        where: { id: memberId },
+      });
       const memberTokens = await authService.login({
         id: member.id,
         email: member.email,
@@ -381,10 +455,15 @@ describe('Auth (e2e)', () => {
     });
 
     it('owner deactivates a member, blocking their login and revoking active sessions, then reactivates them', async () => {
-      const preActive = await authService.validateUser(memberEmail, memberPassword);
+      const preActive = await authService.validateUser(
+        memberEmail,
+        memberPassword,
+      );
       expect(preActive).not.toBeNull();
 
-      const member = await prisma.user.findUniqueOrThrow({ where: { id: memberId } });
+      const member = await prisma.user.findUniqueOrThrow({
+        where: { id: memberId },
+      });
       const preTokens = await authService.login({
         id: member.id,
         email: member.email,
@@ -407,7 +486,10 @@ describe('Auth (e2e)', () => {
       const entry = list.body.find((m: { id: string }) => m.id === memberId);
       expect(entry.disabledAt).not.toBeNull();
 
-      const disabledValidation = await authService.validateUser(memberEmail, memberPassword);
+      const disabledValidation = await authService.validateUser(
+        memberEmail,
+        memberPassword,
+      );
       expect(disabledValidation).toBeNull();
 
       // /auth/refresh has its own separate throttle bucket (10 req/60s), so this HTTP call is safe.
@@ -422,18 +504,25 @@ describe('Auth (e2e)', () => {
       expect(reactivated.status).toBe(200);
       expect(reactivated.body.disabledAt).toBeNull();
 
-      const reactivatedValidation = await authService.validateUser(memberEmail, memberPassword);
+      const reactivatedValidation = await authService.validateUser(
+        memberEmail,
+        memberPassword,
+      );
       expect(reactivatedValidation).not.toBeNull();
     });
 
     it('deactivating a non-member (e.g. an owner) 404s', async () => {
-      const owner = await prisma.user.findUniqueOrThrow({ where: { email: ownerEmail } });
+      const owner = await prisma.user.findUniqueOrThrow({
+        where: { email: ownerEmail },
+      });
       const res = await request(app.getHttpServer())
         .patch(`/auth/members/${owner.id}/deactivate`)
         .set('Authorization', `Bearer ${ownerAccessToken}`);
       expect(res.status).toBe(404);
 
-      const stillActive = await prisma.user.findUniqueOrThrow({ where: { id: owner.id } });
+      const stillActive = await prisma.user.findUniqueOrThrow({
+        where: { id: owner.id },
+      });
       expect(stillActive.disabledAt).toBeNull();
     });
   });
@@ -442,7 +531,9 @@ describe('Auth (e2e)', () => {
     const results = [];
     for (let i = 0; i < 7; i++) {
       results.push(
-        await request(app.getHttpServer()).post('/auth/login').send({ email: ownerEmail, password: 'wrong' }),
+        await request(app.getHttpServer())
+          .post('/auth/login')
+          .send({ email: ownerEmail, password: 'wrong' }),
       );
     }
     const statusCodes = results.map((r) => r.status);

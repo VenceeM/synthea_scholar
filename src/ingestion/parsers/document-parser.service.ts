@@ -16,7 +16,8 @@ export interface ParsedDocument {
   metadata?: Record<string, unknown>;
 }
 
-const GOOGLE_DOCS_URL_PATTERN = /^https:\/\/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/;
+const GOOGLE_DOCS_URL_PATTERN =
+  /^https:\/\/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/;
 
 // A plain fetch() never executes JS, so JS-rendered pages (Google Docs, SPAs, etc.) come
 // back as their static fallback shell instead of real content -- catch that before it
@@ -49,18 +50,24 @@ export class DocumentParserService {
   }
 
   private requireFilePath(document: ParsedDocumentInput): string {
-    if (!document.filePath) throw new Error(`Missing filePath for sourceType "${document.sourceType}"`);
+    if (!document.filePath)
+      throw new Error(
+        `Missing filePath for sourceType "${document.sourceType}"`,
+      );
     return document.filePath;
   }
 
   private requireSourceUrl(document: ParsedDocumentInput): string {
-    if (!document.sourceUrl) throw new Error('Missing sourceUrl for sourceType "web"');
+    if (!document.sourceUrl)
+      throw new Error('Missing sourceUrl for sourceType "web"');
     return document.sourceUrl;
   }
 
   private async parsePdf(filePath: string): Promise<ParsedDocument> {
     const buffer = await readFile(filePath);
-    const { text, totalPages } = await extractText(new Uint8Array(buffer), { mergePages: true });
+    const { text, totalPages } = await extractText(new Uint8Array(buffer), {
+      mergePages: true,
+    });
     if (!text.trim()) throw new Error('PDF contained no extractable text');
     return { text, metadata: { totalPages } };
   }
@@ -68,7 +75,8 @@ export class DocumentParserService {
   private async parseDocx(filePath: string): Promise<ParsedDocument> {
     const buffer = await readFile(filePath);
     const result = await mammoth.extractRawText({ buffer });
-    if (!result.value.trim()) throw new Error('DOCX contained no extractable text');
+    if (!result.value.trim())
+      throw new Error('DOCX contained no extractable text');
     return { text: result.value };
   }
 
@@ -83,7 +91,8 @@ export class DocumentParserService {
     if (googleDocsId) return this.parseGoogleDoc(googleDocsId, url);
 
     const response = await fetch(url);
-    if (!response.ok) throw new Error(`Failed to fetch URL (HTTP ${response.status}): ${url}`);
+    if (!response.ok)
+      throw new Error(`Failed to fetch URL (HTTP ${response.status}): ${url}`);
 
     const html = await response.text();
     const dom = new JSDOM(html, { url });
@@ -100,7 +109,10 @@ export class DocumentParserService {
   // Google Docs "edit"/"view" links require JS to render and return a static
   // "unsupported browser" shell to a plain fetch. The export endpoint returns the
   // actual document as plain text for anyone the doc is shared/viewable to.
-  private async parseGoogleDoc(docId: string, originalUrl: string): Promise<ParsedDocument> {
+  private async parseGoogleDoc(
+    docId: string,
+    originalUrl: string,
+  ): Promise<ParsedDocument> {
     const title = await this.fetchGoogleDocTitle(originalUrl);
 
     const exportUrl = `https://docs.google.com/document/d/${docId}/export?format=txt`;
@@ -144,8 +156,12 @@ export class DocumentParserService {
         `Extracted content from URL is too short to be reliable (${trimmed.length} chars) -- the page may require JavaScript or sign-in: ${url}`,
       );
     }
-    if (INTERSTITIAL_CONTENT_PATTERNS.some((pattern) => pattern.test(trimmed))) {
-      throw new Error(`Extracted content from URL looks like a browser/sign-in interstitial rather than real page content: ${url}`);
+    if (
+      INTERSTITIAL_CONTENT_PATTERNS.some((pattern) => pattern.test(trimmed))
+    ) {
+      throw new Error(
+        `Extracted content from URL looks like a browser/sign-in interstitial rather than real page content: ${url}`,
+      );
     }
   }
 }

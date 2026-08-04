@@ -1,6 +1,26 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiSecurity,
+  ApiTags,
+} from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import type { SanitizedUser, TokenPair } from './auth.service';
 import { LoginDto } from './dto/login.dto';
@@ -24,11 +44,15 @@ const REFRESH_TOKEN_COOKIE = 'refreshToken';
 const REFRESH_TOKEN_COOKIE_PATH = '/auth';
 const REFRESH_TOKEN_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // must match AuthService's REFRESH_TOKEN_TTL_SECONDS
 
+@ApiTags('auth')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Public()
+  @ApiOperation({
+    summary: 'Log in with email + password, returns access/refresh tokens',
+  })
   @UseGuards(LocalAuthGuard)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
@@ -44,6 +68,9 @@ export class AuthController {
   }
 
   @Public()
+  @ApiOperation({
+    summary: 'Exchange a refresh token for a new access/refresh token pair',
+  })
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
@@ -53,13 +80,19 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ) {
     const refreshToken = dto.refreshToken ?? this.readRefreshCookie(req);
-    if (!refreshToken) throw new UnauthorizedException('No refresh token provided');
+    if (!refreshToken)
+      throw new UnauthorizedException('No refresh token provided');
 
     const tokens = await this.authService.refresh(refreshToken);
     this.setRefreshCookie(res, tokens.refreshToken);
     return tokens;
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiSecurity('api-key')
+  @ApiOperation({
+    summary: 'Log out, revoking the given (or cookie-carried) refresh token',
+  })
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(
@@ -75,6 +108,9 @@ export class AuthController {
     res.clearCookie(REFRESH_TOKEN_COOKIE, { path: REFRESH_TOKEN_COOKIE_PATH });
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiSecurity('api-key')
+  @ApiOperation({ summary: "Get the current user/API-key caller's profile" })
   @Get('me')
   async me(@CurrentUser() user: AuthenticatedUser) {
     const profile = await this.authService.getProfile(user.userId);
@@ -82,23 +118,46 @@ export class AuthController {
     return profile;
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiSecurity('api-key')
+  @ApiOperation({ summary: "Change the current user's password" })
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(HttpStatus.NO_CONTENT)
   @Post('change-password')
-  async changePassword(@CurrentUser() user: AuthenticatedUser, @Body() dto: ChangePasswordDto) {
-    await this.authService.changePassword(user.userId, dto.currentPassword, dto.newPassword);
+  async changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    await this.authService.changePassword(
+      user.userId,
+      dto.currentPassword,
+      dto.newPassword,
+    );
   }
 
   // Self-service -- any authenticated role can set their own department/team, since
   // Reports' filters need this even for the owner (who is typically the only user that
   // can run audits in the first place).
+  @ApiBearerAuth('jwt')
+  @ApiSecurity('api-key')
+  @ApiOperation({ summary: "Update the current user's own department/team" })
   @Patch('me')
-  async updateMe(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateProfileDto) {
-    return this.authService.updateProfile(user.userId, user.organizationId, dto);
+  async updateMe(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateProfileDto,
+  ) {
+    return this.authService.updateProfile(
+      user.userId,
+      user.organizationId,
+      dto,
+    );
   }
 
   // Self-service, any role -- marks the first-login product tour as seen so it doesn't
   // reappear. Called once, client-side, when the tour finishes or is dismissed.
+  @ApiBearerAuth('jwt')
+  @ApiSecurity('api-key')
+  @ApiOperation({ summary: 'Mark the first-login product tour as completed' })
   @Post('me/onboarding-complete')
   async completeOnboarding(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.completeOnboarding(user.userId);
@@ -106,6 +165,9 @@ export class AuthController {
 
   // Readable by any authenticated org member -- everyone needs this to populate their own
   // profile dropdown, not just owners. See PATCH below for who can change it.
+  @ApiBearerAuth('jwt')
+  @ApiSecurity('api-key')
+  @ApiOperation({ summary: "List the org's curated department/team names" })
   @Get('organization/departments-teams')
   async getDepartmentsTeams(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.getDepartmentsTeams(user.organizationId);
@@ -124,23 +186,46 @@ export class AuthController {
   // meant to be an owner-JWT-only action, never delegable to a key; since the referenced scope
   // can never be granted to any key (CreateApiKeyDto validates against the same allow-list),
   // ScopesGuard's check always fails for an API-key caller and always no-ops for a JWT caller.
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary: "Replace the org's department/team lists (primary owner only)",
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('organization:admin')
   @Patch('organization/departments-teams')
-  async updateDepartmentsTeams(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateOrgListsDto) {
-    return this.authService.updateDepartmentsTeams(user.organizationId, user.userId, dto);
+  async updateDepartmentsTeams(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateOrgListsDto,
+  ) {
+    return this.authService.updateDepartmentsTeams(
+      user.organizationId,
+      user.userId,
+      dto,
+    );
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary: 'Create a member account (owner only), emailing a temp password',
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('members')
-  async createMember(@Body() dto: CreateMemberDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.authService.createMember(dto.email, user.organizationId, { department: dto.department, team: dto.team });
+  async createMember(
+    @Body() dto: CreateMemberDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.authService.createMember(dto.email, user.organizationId, {
+      department: dto.department,
+      team: dto.team,
+    });
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({ summary: 'List org members (owner only)' })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
@@ -149,44 +234,75 @@ export class AuthController {
     return this.authService.listMembers(user.organizationId);
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({ summary: 'Hard-delete a member account (owner only)' })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Delete('members/:id')
-  async deleteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+  async deleteMember(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     await this.authService.deleteMember(id, user.organizationId);
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({ summary: 'Promote a member to owner (owner only)' })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
   @Patch('members/:id/promote')
-  async promoteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+  async promoteMember(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     return this.authService.promoteMember(id, user.organizationId);
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary: 'Demote an owner to member (owner only, not the primary owner)',
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
   @Patch('members/:id/demote')
-  async demoteMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+  async demoteMember(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     return this.authService.demoteMember(id, user.organizationId, user.userId);
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary: 'Soft-disable a member login (owner only, not the primary owner)',
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
   @Patch('members/:id/deactivate')
-  async deactivateMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+  async deactivateMember(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     return this.authService.deactivateMember(id, user.organizationId);
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary: 'Re-enable a deactivated member login (owner only)',
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('members:admin')
   @Patch('members/:id/reactivate')
-  async reactivateMember(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+  async reactivateMember(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     return this.authService.reactivateMember(id, user.organizationId);
   }
 
@@ -195,15 +311,32 @@ export class AuthController {
   // Same ScopesGuard reasoning as the members routes above: 'api-keys:admin' is intentionally
   // absent from API_KEY_SCOPES, so no API key can ever grant itself access to mint/list/revoke
   // other keys.
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary:
+      'Mint a new org-owned API key (owner only), showing the raw key once',
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('api-keys:admin')
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('api-keys')
-  async createApiKey(@Body() dto: CreateApiKeyDto, @CurrentUser() user: AuthenticatedUser) {
-    return this.authService.createApiKey(user.organizationId, user.userId, dto.name, dto.scopes);
+  async createApiKey(
+    @Body() dto: CreateApiKeyDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.authService.createApiKey(
+      user.organizationId,
+      user.userId,
+      dto.name,
+      dto.scopes,
+    );
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({
+    summary: 'List org API keys, hashes never included (owner only)',
+  })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('api-keys:admin')
@@ -212,16 +345,24 @@ export class AuthController {
     return this.authService.listApiKeys(user.organizationId);
   }
 
+  @ApiBearerAuth('jwt')
+  @ApiOperation({ summary: 'Revoke an org API key (owner only)' })
   @UseGuards(RolesGuard, ScopesGuard)
   @Roles('owner')
   @Scopes('api-keys:admin')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Delete('api-keys/:id')
-  async revokeApiKey(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+  async revokeApiKey(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
     await this.authService.revokeApiKey(id, user.organizationId);
   }
 
-  private setRefreshCookie(res: Response, refreshToken: TokenPair['refreshToken']): void {
+  private setRefreshCookie(
+    res: Response,
+    refreshToken: TokenPair['refreshToken'],
+  ): void {
     res.cookie(REFRESH_TOKEN_COOKIE, refreshToken, {
       httpOnly: true,
       sameSite: 'lax',

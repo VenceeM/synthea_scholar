@@ -25,7 +25,9 @@ export interface AuditTaskSummary {
 
 @Injectable()
 export class AuditService {
-  constructor(@Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient) {}
+  constructor(
+    @Inject(TENANT_PRISMA) private readonly tenantPrisma: TenantPrismaClient,
+  ) {}
 
   /**
    * Owner-only document-processing audit trail. Only covers Tasks created after the
@@ -36,7 +38,12 @@ export class AuditService {
     organizationId: string,
     page: number,
     pageSize: number,
-  ): Promise<{ items: AuditTaskSummary[]; total: number; page: number; pageSize: number }> {
+  ): Promise<{
+    items: AuditTaskSummary[];
+    total: number;
+    page: number;
+    pageSize: number;
+  }> {
     const where = { organizationId };
     const [tasks, total] = await Promise.all([
       this.tenantPrisma.task.findMany({
@@ -44,12 +51,21 @@ export class AuditService {
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
-        include: { executions: { include: { toolCalls: true, logs: true }, orderBy: { startedAt: 'asc' } } },
+        include: {
+          executions: {
+            include: { toolCalls: true, logs: true },
+            orderBy: { startedAt: 'asc' },
+          },
+        },
       }),
       this.tenantPrisma.task.count({ where }),
     ]);
 
-    const documentIds = [...new Set(tasks.map((t) => t.documentId).filter((id): id is string => !!id))];
+    const documentIds = [
+      ...new Set(
+        tasks.map((t) => t.documentId).filter((id): id is string => !!id),
+      ),
+    ];
     const documents = documentIds.length
       ? await this.tenantPrisma.document.findMany({
           where: { id: { in: documentIds }, organizationId },
@@ -63,7 +79,9 @@ export class AuditService {
       type: task.type,
       status: task.status,
       documentId: task.documentId,
-      documentTitle: task.documentId ? (titleById.get(task.documentId) ?? null) : null,
+      documentTitle: task.documentId
+        ? (titleById.get(task.documentId) ?? null)
+        : null,
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       executions: task.executions.map((exec) => ({
@@ -77,7 +95,11 @@ export class AuditService {
           .map((tc) => ({ id: tc.id, toolId: tc.toolId, error: tc.error })),
         errorLogs: exec.logs
           .filter((log) => log.level === 'error')
-          .map((log) => ({ id: log.id, message: log.message, createdAt: log.createdAt })),
+          .map((log) => ({
+            id: log.id,
+            message: log.message,
+            createdAt: log.createdAt,
+          })),
       })),
     }));
 
