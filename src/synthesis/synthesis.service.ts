@@ -189,7 +189,14 @@ export class SynthesisService {
       },
     });
 
-    if (gapsColumn.gaps) {
+    // A genuine gap needs both: the LLM flagged something missing AND it found nothing to
+    // agree on/support the answer with. Non-empty "gaps" alone isn't reliable -- the LLM
+    // populates it as routine thoroughness even on a fully-answered question (e.g. "doesn't
+    // explain the methodology behind this value" when the value itself was directly and
+    // correctly answered), which flagged nearly every query regardless of whether it was
+    // actually answered. Empty "agreement" is the much stronger signal that nothing real was
+    // found to answer with.
+    if (!gapsColumn.agreement && gapsColumn.gaps) {
       await this.tenantPrisma.knowledgeGap.create({
         data: { organizationId, synthesisId: synthesis.id, status: 'missing' },
       });
@@ -389,7 +396,7 @@ export class SynthesisService {
 
   /**
    * Owner-only register of past queries where Phase 6's lightweight gap heuristic actually
-   * flagged something (non-empty `gaps.gaps`) -- distinct from listAllHistory, which returns
+   * flagged something (has a KnowledgeGap row) -- distinct from listAllHistory, which returns
    * everything unpaginated/uncapped-at-50. Doesn't re-run gap detection, just surfaces what's
    * already recorded.
    */
@@ -412,18 +419,18 @@ export class SynthesisService {
     const { status, severity, assignedOwner } = filters;
     const where: Prisma.SynthesisWhereInput = {
       organizationId,
-      gaps: { path: ['gaps'], not: '' },
-      // Safe as a plain relation filter (not "is nullable, might not exist") -- every
-      // gap-flagged Synthesis row is guaranteed a KnowledgeGap row, see the migration backfill.
-      ...((status || severity || assignedOwner) && {
-        knowledgeGap: {
-          is: {
-            ...(status && { status }),
-            ...(severity && { severity }),
-            ...(assignedOwner && { assignedOwner }),
-          },
+      // The KnowledgeGap relation's existence is the single source of truth for "is this a
+      // genuine gap" -- see this class's answer() method for the creation condition. Re-deriving the same
+      // decision here from the raw `gaps` JSON column would drift out of sync with whatever
+      // heuristic decides creation (this used to check `gaps.gaps !== ''` directly, which
+      // stayed "in sync" only because creation used that exact same check -- no longer true).
+      knowledgeGap: {
+        is: {
+          ...(status && { status }),
+          ...(severity && { severity }),
+          ...(assignedOwner && { assignedOwner }),
         },
-      }),
+      },
     };
     const [rows, total] = await Promise.all([
       this.tenantPrisma.synthesis.findMany({

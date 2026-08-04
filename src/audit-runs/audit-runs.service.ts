@@ -466,7 +466,9 @@ export class AuditRunsService {
     organizationId: string,
   ): Promise<string[]> {
     const gapRows = await this.tenantPrisma.synthesis.findMany({
-      where: { organizationId, gaps: { path: ['gaps'], not: '' } },
+      // The KnowledgeGap relation's existence is the source of truth for "is this a genuine
+      // gap" (see SynthesisService.answer's creation condition), not the raw `gaps` JSON blob.
+      where: { organizationId, knowledgeGap: { isNot: null } },
       select: { id: true, citedClaims: true },
     });
     if (scope === 'all') return gapRows.map((r) => r.id);

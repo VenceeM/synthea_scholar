@@ -382,8 +382,15 @@ export class AuthService {
     if (!user || user.role !== MEMBER_ROLE)
       throw new NotFoundException('Member not found');
 
-    // ApiKey.createdByUserId -> User has ON DELETE SET NULL, so org-owned keys the
-    // member created survive deletion (they belong to the org, not the member).
+    // ApiKey.createdByUserId, Document.uploadedByUserId, Synthesis.userId, and
+    // Contradiction.assignedUserId all have ON DELETE SET NULL, so that org-owned content
+    // the member created/asked/was assigned survives deletion, just disconnected from the
+    // now-gone user. QueryConversation.userId is the one exception -- it's required and
+    // ON DELETE RESTRICT, so it must be cleared explicitly or user.delete() throws.
+    // Synthesis.conversationId -> QueryConversation is itself ON DELETE SET NULL, so this
+    // only ungroups the member's past questions from their conversation threads; the
+    // Synthesis rows (and org history) are preserved, same spirit as the SET NULL columns.
+    await this.prisma.queryConversation.deleteMany({ where: { userId: id } });
     await this.prisma.refreshToken.deleteMany({ where: { userId: id } });
     await this.prisma.user.delete({ where: { id } });
   }

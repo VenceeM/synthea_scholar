@@ -201,6 +201,17 @@ export class ConceptResolutionService {
       candidates.length > 0 &&
       Number(candidates[0].distance) <= EXACT_MATCH_DISTANCE
     ) {
+      // Record the mention as an alias even on the fast path -- otherwise a merge here is
+      // silent: e.g. two claims phrased "45 degrees Celsius under normal load conditions" and
+      // "60 degrees Celsius under normal load conditions" are close enough in embedding space
+      // to auto-merge, and without this the concept's name stays frozen on whichever value was
+      // seen first, silently hiding that a different value merged into it later.
+      await this.addAliasIfMissing(
+        candidates[0].id,
+        text,
+        candidates[0].aliases,
+        organizationId,
+      );
       return candidates[0].id;
     }
 

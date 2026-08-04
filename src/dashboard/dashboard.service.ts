@@ -76,18 +76,18 @@ export class DashboardService {
         _count: true,
       }),
       this.tenantPrisma.synthesis.count({ where: { organizationId } }),
-      // Heuristic only: every synthesis row always has a `gaps` JSON blob, but its inner
-      // `gaps` string is only non-empty when Phase 6's lightweight gap flag actually fired --
-      // not a re-run of gap detection, just counting what's already been recorded.
+      // The KnowledgeGap relation's existence is the source of truth for "is this a genuine
+      // gap" (see SynthesisService.answer's creation condition) -- not a re-run of gap
+      // detection, just counting what's already been recorded.
       this.tenantPrisma.synthesis.count({
-        where: { organizationId, gaps: { path: ['gaps'], not: '' } },
+        where: { organizationId, knowledgeGap: { isNot: null } },
       }),
       this.tenantPrisma.contradiction.findMany({
         where: { organizationId, status: 'open' },
         select: { conceptId: true, claimAId: true, claimBId: true },
       }),
       this.tenantPrisma.synthesis.findMany({
-        where: { organizationId, gaps: { path: ['gaps'], not: '' } },
+        where: { organizationId, knowledgeGap: { isNot: null } },
         select: { citedClaims: true },
       }),
     ]);

@@ -374,11 +374,13 @@ export class IngestionController {
   // concept-claim links, any contradiction resting on one of those claims, and any
   // Knowledge Map relationship whose sourceClaims cited one of those claims) since
   // Chunk/Claim/ConceptClaim have no onDelete: Cascade in the schema and would otherwise
-  // block the delete with a FK violation. Concept rows themselves are left alone even if
-  // they end up with zero remaining claims -- a shared concept may still be in use by
-  // other documents, and an empty leftover concept is harmless clutter, not a correctness
-  // issue (Synthesis citation lookups already tolerate a claim that's since vanished --
-  // see synthesis.service.ts's claimsById filter -- so historical answers are untouched here).
+  // block the delete with a FK violation. Concept rows are dropped too, but only once they
+  // have zero remaining ConceptClaim rows left across the whole org (a shared concept still
+  // backed by another document's claims survives, same as a pruned-not-deleted Relationship) --
+  // otherwise the Knowledge Map keeps showing a dangling, zero-edge node for a concept that no
+  // longer has any real evidence behind it (Synthesis citation lookups already tolerate a claim
+  // that's since vanished -- see synthesis.service.ts's claimsById filter -- so historical
+  // answers are untouched by this either way).
   @ApiOperation({
     summary:
       'Hard-delete a document and everything derived from it (chunks, claims, contradictions, relationship edges)',
@@ -442,6 +444,22 @@ export class IngestionController {
       else relationshipsToPrune.push({ id: rel.id, sourceClaims: remaining });
     }
 
+    // Concepts whose only claims live under this document become orphaned once those claims'
+    // ConceptClaim rows are deleted below -- collect the candidates before the transaction so
+    // we can check afterward which ones actually ended up with zero remaining claims.
+    const candidateConceptIds = claimIds.length
+      ? Array.from(
+          new Set(
+            (
+              await this.prisma.conceptClaim.findMany({
+                where: { claimId: { in: claimIds } },
+                select: { conceptId: true },
+              })
+            ).map((cc) => cc.conceptId),
+          ),
+        )
+      : [];
+
     await this.prisma.$transaction([
       this.prisma.contradiction.deleteMany({
         where: {
@@ -474,6 +492,34 @@ export class IngestionController {
         where: orgScopedId(id, user.organizationId),
       }),
     ]);
+
+    // Now that the claims/conceptClaims/relationships above are gone, any candidate concept
+    // that has no remaining ConceptClaim row anywhere (not just among this document's claims --
+    // it may also be referenced by other documents) is truly orphaned and safe to drop. Any
+    // Relationship that would have blocked this (fromId/toId FK is RESTRICT) is guaranteed
+    // already gone too: a surviving edge implies a surviving sourceClaim, which implies a
+    // surviving ConceptClaim on whichever concept it touches.
+    if (candidateConceptIds.length) {
+      const stillReferenced = new Set(
+        (
+          await this.prisma.conceptClaim.findMany({
+            where: { conceptId: { in: candidateConceptIds } },
+            select: { conceptId: true },
+          })
+        ).map((cc) => cc.conceptId),
+      );
+      const orphanedConceptIds = candidateConceptIds.filter(
+        (cid) => !stillReferenced.has(cid),
+      );
+      if (orphanedConceptIds.length) {
+        await this.prisma.concept.deleteMany({
+          where: {
+            organizationId: user.organizationId,
+            id: { in: orphanedConceptIds },
+          },
+        });
+      }
+    }
 
     if (document.filePath) {
       // Best-effort -- the file may already be missing (matches the same tolerance as
