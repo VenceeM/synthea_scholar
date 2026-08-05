@@ -58,8 +58,42 @@ function isRawContradictionDecision(
 // consistent". The model can articulate the right judgment in prose without acting on it
 // structurally (same failure shape as synthesis.service.ts's answer/agreement mismatch) --
 // this filter is the backstop for exactly that gap.
+// Round 3 (2026-08-05): re-testing the "Employees"/"HR department" boilerplate pattern against
+// the tightened prompt found the broad-shared-subject over-flagging largely resolved, but one
+// concrete repeat offender survived -- a paraphrase pair (same core-hours policy stated as
+// "local time" vs "their assigned time zone") whose explanation flatly said "The claims are
+// consistent, but..." and still got included. `\bappears? (to be )?consistent\b` only matched
+// "appears/appear consistent", not the flat declarative "are consistent" the model actually
+// wrote -- broadened to catch "is/are (also )?consistent" too.
+// Round 4 (2026-08-05, same day): auditing live production-shaped data (21 real HR/IT/Finance
+// policy docs) surfaced two more self-admission phrasings on broad concepts ("IT Security",
+// "Northgate Analytics") that pair a numeric/financial claim against an unrelated policy
+// claim purely because they share a concept as subject -- the model correctly recognized these
+// as unrelated in prose but still emitted a structured decision anyway. "They are independent
+// pieces of information" and "These are not comparable facts" both slipped past every existing
+// branch. Confirmed this is a known weak/local-model failure mode (see this const's original
+// comment) rather than a one-off -- gemma4:e4b keeps finding new phrasings for the same
+// "articulate the right judgment, then ignore it structurally" failure, so this pattern will
+// likely need another round eventually. Not chasing "not a financial metric" (also seen this
+// round) with its own branch -- too narrow/one-off to generalize safely without risking a
+// false negative on a genuine numeric contradiction.
+// Round 5 (2026-08-05, same day): resuming Helios's seed documents through the real pipeline
+// for the first time (they'd never gone past chunking before) hit the same failure in a
+// completely different domain -- solar/battery specs, not HR/IT policy -- reinforcing that
+// this is a general local-model limitation, not something specific to broad-subject policy
+// claims. "Shading Loss Quantification Detail" paired a claim against a claim that was a
+// strict elaboration of it, with an explanation opening "Both claims agree that partial
+// shading reduces output..." -- another case of prose correctly recognizing non-conflict, then
+// a structured decision ignoring it. A second Helios case ("AGM Bulk Charge Voltage
+// Discrepancy") was NOT a self-admission and is NOT fixable by this regex -- the model
+// asserted a real conflict between a battery's bulk-charge voltage and its float voltage,
+// which are legitimately different, both-correct reference points by definition (bulk is
+// always higher than float in any real charging profile), despite the system prompt's own
+// example list explicitly naming "different charge stage" as a case to exclude. Left
+// unfixed -- a genuine reasoning-quality gap, not a structural inconsistency this pattern can
+// catch.
 const NO_CONTRADICTION_PATTERN =
-  /\bno (\w+ ){0,3}(contradiction|conflict)( found)?\b|not (a|an) (\w+ ){0,3}contradiction\b|not (\w+ ){0,3}contradictory\b|do(es)?n?'?t? (\w+ ){0,2}(actually )?conflict|do(es)? not (\w+ ){0,2}contradict\b|not (\w+ ){0,2}conflicting\b|^n\/a$|\b(identical|restatement|complementary|unrelated)\b|\bexact same\b|\bappears? (to be )?consistent\b/i;
+  /\bno (\w+ ){0,3}(contradiction|conflict)( found)?\b|not (a|an) (\w+ ){0,3}contradiction\b|not (\w+ ){0,3}contradictory\b|do(es)?n?'?t? (\w+ ){0,2}(actually )?conflict|do(es)? not (\w+ ){0,2}contradict\b|not (\w+ ){0,2}conflicting\b|^n\/a$|\b(identical|restatement|complementary|unrelated)\b|\bexact same\b|\b(is|are|appears?) (also )?(to be )?consistent\b|\bnot comparable\b|\bindependent (pieces? of information|facts?|matters?)\b|\bboth claims agree\b/i;
 
 function isSelfReportedNonContradiction(
   raw: RawContradictionDecision & Record<string, unknown>,
@@ -68,6 +102,18 @@ function isSelfReportedNonContradiction(
   return (
     NO_CONTRADICTION_PATTERN.test(issueTitle) ||
     NO_CONTRADICTION_PATTERN.test(raw.explanation)
+  );
+}
+
+// Requires the model to have named a specific shared parameter (see the prompt's
+// "sharedParameter" field, added as Round 6's structural fix) -- an empty/missing value means
+// either an older prompt response, a model that skipped the field, or -- most usefully -- the
+// model genuinely couldn't name one, which per the prompt's own instruction means the pair
+// should never have been included at all.
+function hasSharedParameter(raw: Record<string, unknown>): boolean {
+  return (
+    typeof raw.sharedParameter === 'string' &&
+    raw.sharedParameter.trim().length > 0
   );
 }
 
@@ -300,13 +346,31 @@ export class ContradictionService {
       // bare flag. isRawContradictionDecision only checks explanation is a string, not that
       // it's non-empty, so without this a decision like {claimAIndex, claimBIndex,
       // explanation: ""} would otherwise pass through and get persisted.
+      //
+      // sharedParameter (added 2026-08-05, "Round 6"): auditing live production-shaped data
+      // across three domains (HR/IT/Finance policy, then solar/battery specs) found repeated
+      // false positives where the model paired two claims that merely shared a broad concept
+      // as subject but were about genuinely unrelated facts (a dollar figure vs. an access-
+      // control policy; pay frequency vs. sick leave accrual; an amendment notice vs. a
+      // policy's own purpose statement) -- and Rounds 1-5's approach of pattern-matching the
+      // model's own self-admission text ("not comparable", "independent pieces of
+      // information", "both claims agree", etc.) kept finding *new* phrasings rather than
+      // converging, including cases with no self-admission text to catch at all. Rather than
+      // keep adding regex branches after the fact, the system prompt now requires the model to
+      // name the specific shared parameter BEFORE writing its explanation, as an explicit
+      // self-check gate. This is a forcing function, not a fully trusted claim -- same "never
+      // trust the model's own constraint-following" posture as everywhere else in this file --
+      // so a missing/blank sharedParameter is still dropped here rather than assumed to imply
+      // the model verified it correctly.
       const genuine = rawDecisions.filter(
         (d) =>
-          !isSelfReportedNonContradiction(d) && d.explanation.trim().length > 0,
+          !isSelfReportedNonContradiction(d) &&
+          d.explanation.trim().length > 0 &&
+          hasSharedParameter(d),
       );
       if (genuine.length < rawDecisions.length) {
         this.logger.warn(
-          `Dropped ${rawDecisions.length - genuine.length} non-genuine decision(s) for concept "${conceptName}" -- self-reported non-contradiction or missing explanation.`,
+          `Dropped ${rawDecisions.length - genuine.length} non-genuine decision(s) for concept "${conceptName}" -- self-reported non-contradiction, missing explanation, or no shared parameter named.`,
         );
       }
       return genuine.map((d) => normalizeDecision(d, availableDepartments));
